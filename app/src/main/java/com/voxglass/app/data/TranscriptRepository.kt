@@ -111,4 +111,20 @@ class TranscriptRepository(private val filesDir: File) {
         }
         _records.value = list
     }
+
+    fun pruneOrphanedRecordings(minAgeMillis: Long = 10 * 60_000L) {
+        val recDir = File(filesDir, "recordings")
+        if (!recDir.exists() || !recDir.isDirectory) return
+        val referencedPaths = _records.value.mapNotNull { it.audioPath }.toSet()
+        val now = System.currentTimeMillis()
+        recDir.listFiles()?.forEach { file ->
+            if (file.isFile &&
+                file.name.endsWith(".wav", ignoreCase = true) &&
+                file.absolutePath !in referencedPaths &&
+                (now - file.lastModified()) > minAgeMillis
+            ) {
+                runCatching { file.delete() }
+            }
+        }
+    }
 }

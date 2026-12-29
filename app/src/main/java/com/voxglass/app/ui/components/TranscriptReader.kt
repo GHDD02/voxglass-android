@@ -246,6 +246,16 @@ fun TranscriptList(
         }
     }
 
+    LaunchedEffect(activeMatchWordIndex, paragraphs) {
+        val targetWord = activeMatchWordIndex ?: return@LaunchedEffect
+        val paraIdx = paragraphs.indexOfFirst { block ->
+            targetWord in block.startWordIndex..block.endWordIndex
+        }
+        if (paraIdx >= 0) {
+            runCatching { listState.animateScrollToItem(paraIdx) }
+        }
+    }
+
     Box(modifier = modifier) {
         LazyColumn(
             state = listState,

@@ -296,7 +296,15 @@ class LiveCaptureService : Service() {
                     } else {
                         record.read(shortBuf, 0, chunkSamples, AudioRecord.READ_BLOCKING)
                     }
-                    if (readCount <= 0) {
+                    if (readCount < 0) {
+                        if (running && sessionToken.get() == myToken) {
+                            _status.value = _status.value.copy(
+                                error = "Аудиопоток прерван системой (код $readCount)"
+                            )
+                        }
+                        break
+                    }
+                    if (readCount == 0) {
                         if (!running) break
                         continue
                     }
@@ -707,15 +715,26 @@ class LiveCaptureService : Service() {
         }
 
         fun pause(context: Context) {
-            context.startService(Intent(context, LiveCaptureService::class.java).apply { action = ACTION_PAUSE })
+            if (!_status.value.isRunning) return
+            runCatching {
+                context.startService(Intent(context, LiveCaptureService::class.java).apply { action = ACTION_PAUSE })
+            }
         }
 
         fun resume(context: Context) {
-            context.startService(Intent(context, LiveCaptureService::class.java).apply { action = ACTION_RESUME })
+            if (!_status.value.isRunning) return
+            runCatching {
+                context.startService(Intent(context, LiveCaptureService::class.java).apply { action = ACTION_RESUME })
+            }
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, LiveCaptureService::class.java).apply { action = ACTION_STOP })
+            if (!_status.value.isRunning) return
+            runCatching {
+                context.startService(Intent(context, LiveCaptureService::class.java).apply { action = ACTION_STOP })
+            }.onFailure {
+                runCatching { context.stopService(Intent(context, LiveCaptureService::class.java)) }
+            }
         }
     }
 }

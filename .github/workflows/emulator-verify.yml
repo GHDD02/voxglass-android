@@ -1,0 +1,163 @@
+name: Verify VoxGlass on Android 14 Emulator
+
+on:
+  workflow_dispatch:
+
+env:
+  TINYASR_REPO: https://github.com/dkaraush/tinyasr.git
+  TINYASR_COMMIT: 8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0
+  ANDROID_API_LEVEL: "26"
+  CMAKE_VERSION: "3.22.1"
+
+jobs:
+  emulator-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout VoxGlass
+        uses: actions/checkout@v4
+
+      - name: Enable KVM group perms for fast Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Rust (x86_64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - name: Ensure Android NDK & CMake 3.22.1
+        id: android_env
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+          NDK_DIR=""
+          if [ -d "$SDK_ROOT/ndk" ]; then
+            NDK_DIR=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+            NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
+          fi
+          if [ ! -d "$SDK_ROOT/cmake/${CMAKE_VERSION}" ]; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "cmake;${CMAKE_VERSION}"
+          fi
+          if [ ! -d "$SDK_ROOT/platforms/android-35" ]; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ndk_bin=$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached tinyasr x86_64 lib and Hugging Face models
+        id: cache_tinyasr_x86
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/cpp/tinyasr/prebuilt/x86_64/libtinyasr.a
+            app/src/main/cpp/tinyasr/include
+            app/src/main/assets/models
+          key: tinyasr-hf-${{ env.TINYASR_COMMIT }}-x86_64-api${{ env.ANDROID_API_LEVEL }}-v1
+
+      - name: Build tinyasr x86_64 & download Hugging Face models
+        if: steps.cache_tinyasr_x86.outputs.cache-hit != 'true'
+        env:
+          NDK_BIN: ${{ steps.android_env.outputs.ndk_bin }}
+          HF_MODELS_BASE: https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models
+        run: |
+          SRC_DIR="$RUNNER_TEMP/tinyasr-src"
+          rm -rf "$SRC_DIR"
+          git clone --depth 1 --filter=blob:none --sparse "$TINYASR_REPO" "$SRC_DIR"
+          git -C "$SRC_DIR" fetch --depth 1 origin "$TINYASR_COMMIT"
+          git -C "$SRC_DIR" checkout --detach "$TINYASR_COMMIT"
+          git -C "$SRC_DIR" sparse-checkout init --no-cone
+          git -C "$SRC_DIR" sparse-checkout set /src/ /include/ /Cargo.toml /LICENSE /LICENSE-EXCEPTION.md
+
+          mkdir -p app/src/main/cpp/tinyasr/prebuilt/x86_64
+          mkdir -p app/src/main/cpp/tinyasr/include
+          mkdir -p app/src/main/assets/models
+
+          export CC_x86_64_linux_android="${NDK_BIN}/x86_64-linux-android${ANDROID_API_LEVEL}-clang"
+          export AR_x86_64_linux_android="${NDK_BIN}/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${NDK_BIN}/x86_64-linux-android${ANDROID_API_LEVEL}-clang"
+
+          cargo build --manifest-path "$SRC_DIR/Cargo.toml" \
+            --release \
+            --features c-api \
+            --target x86_64-linux-android
+
+          cp "$SRC_DIR/target/x86_64-linux-android/release/libtinyasr.a" \
+             app/src/main/cpp/tinyasr/prebuilt/x86_64/libtinyasr.a
+          cp "$SRC_DIR/include/tinyasr.h" "$SRC_DIR/include/tinylid.h" \
+             app/src/main/cpp/tinyasr/include/
+
+          for model in en-ru-uk.tzf.gz silero_vad.onnx.gz tinylid.bin.gz tinypar.tpar.gz; do
+            curl -fsSL --retry 3 --retry-delay 2 \
+              "${HF_MODELS_BASE}/${model}" \
+              -o "app/src/main/assets/models/${model}"
+            gzip -t "app/src/main/assets/models/${model}"
+          done
+
+      - name: Build x86_64 debug & androidTest APKs
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleDebugAndroidTest -PabiFilters=x86_64 --stacktrace
+
+      - name: Run instrumented tests & capture screenshots on Android 14 Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          heap-size: 512M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            mkdir -p emulator-screenshots
+            adb logcat -c
+            adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+            adb install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell appops set com.voxglass.app SYSTEM_ALERT_WINDOW allow
+            adb shell pm grant com.voxglass.app android.permission.RECORD_AUDIO || true
+            adb shell pm grant com.voxglass.app android.permission.POST_NOTIFICATIONS || true
+            INST_RC=0
+            adb shell am instrument -w -r \
+              -e class com.voxglass.app.VoxGlassEmulatorVerificationTest \
+              com.voxglass.app.test/androidx.test.runner.AndroidJUnitRunner | tee emulator-screenshots/instrumentation.txt || INST_RC=$?
+            adb pull /sdcard/Android/data/com.voxglass.app/files/emulator_shots/. emulator-screenshots/ || true
+            adb logcat -d -v time > emulator-screenshots/logcat.txt || true
+            ls -lh emulator-screenshots/
+            if [ "$INST_RC" -ne 0 ]; then
+              echo "INSTRUMENTATION FAILED (rc=$INST_RC)"
+              exit "$INST_RC"
+            fi
+            grep -q "OK (1 test)" emulator-screenshots/instrumentation.txt
+            if grep -E "FATAL EXCEPTION|UnsatisfiedLinkError|NoSuchMethodError" emulator-screenshots/logcat.txt; then
+              echo "CRASH DETECTED IN EMULATOR LOGCAT!"
+              exit 1
+            fi
+
+      - name: Upload Android Emulator Screenshots & Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: emulator-screenshots/
+          if-no-files-found: warn

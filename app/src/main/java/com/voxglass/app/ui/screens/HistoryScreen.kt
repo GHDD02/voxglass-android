@@ -32,6 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -152,7 +154,9 @@ fun HistoryScreen(
                 Text(
                     text = if (searchQuery.isNotBlank()) "Ничего не найдено" else "Записей пока нет — всё сохраняется локально на устройстве.",
                     color = palette.inkMuted,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp)
                 )
             }
         } else {
@@ -189,17 +193,28 @@ fun HistoryScreen(
                     value = renameText,
                     onValueChange = { renameText = it },
                     singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = palette.ink,
+                        unfocusedTextColor = palette.ink,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.glassBorder,
+                        cursorColor = palette.accent
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
                 TextButton(
+                    enabled = renameText.isNotBlank(),
                     onClick = {
                         onRenameRecord(target.id, renameText)
                         renamingRecord = null
                     }
                 ) {
-                    Text("Сохранить", color = palette.accentText)
+                    Text(
+                        "Сохранить",
+                        color = if (renameText.isNotBlank()) palette.accentText else palette.inkMuted
+                    )
                 }
             },
             dismissButton = {

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -63,7 +64,10 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         handleSendIntent(intent)
 
@@ -71,6 +75,15 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             var pendingExportContent by remember { mutableStateOf<Pair<String, ExportFormat>?>(null) }
+
+            LaunchedEffect(state.isDarkTheme) {
+                val style = if (state.isDarkTheme) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
 
             val overlayPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.StartActivityForResult()
@@ -165,10 +178,11 @@ class MainActivity : ComponentActivity() {
             }
 
             val saveDocumentLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.CreateDocument("*/*")
-            ) { uri: Uri? ->
+                ActivityResultContracts.StartActivityForResult()
+            ) { result ->
                 val payload = pendingExportContent ?: return@rememberLauncherForActivityResult
                 pendingExportContent = null
+                val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
                 if (uri != null) {
                     runCatching {
                         contentResolver.openOutputStream(uri)?.use { out ->
@@ -369,7 +383,12 @@ class MainActivity : ComponentActivity() {
                                     pendingExportContent = content to format
                                     val name = ExportFormatter.buildSafeFileName(rec.title, format)
                                     viewModel.closeExportSheet()
-                                    saveDocumentLauncher.launch(name)
+                                    val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = format.mimeType
+                                        putExtra(Intent.EXTRA_TITLE, name)
+                                    }
+                                    saveDocumentLauncher.launch(createIntent)
                                 }
                             )
                         }

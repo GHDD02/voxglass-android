@@ -138,7 +138,38 @@ object ExportFormatter {
             }
         }
         flush()
-        return cues
+        if (cues.size > 1) {
+            for (i in 0 until cues.lastIndex) {
+                val cur = cues[i]
+                val next = cues[i + 1]
+                if (cur.end >= next.start && next.start > cur.start + 0.05f) {
+                    cues[i] = cur.copy(end = next.start - 0.01f)
+                }
+            }
+        }
+        return cues.map { cue -> cue.copy(text = wrapTwoLines(cue.text, maxLineChars = 42)) }
+    }
+
+    private fun wrapTwoLines(text: String, maxLineChars: Int): String {
+        val clean = text.trim()
+        if (clean.length <= maxLineChars || clean.contains('\n')) return clean
+        val mid = clean.length / 2
+        var bestSpace = -1
+        var bestDist = Int.MAX_VALUE
+        for (i in clean.indices) {
+            if (clean[i] == ' ') {
+                val dist = kotlin.math.abs(i - mid)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestSpace = i
+                }
+            }
+        }
+        return if (bestSpace in 1 until clean.lastIndex) {
+            clean.substring(0, bestSpace).trimEnd() + "\n" + clean.substring(bestSpace + 1).trimStart()
+        } else {
+            clean
+        }
     }
 
     private fun joinParagraph(words: List<IndexedWord>): String {

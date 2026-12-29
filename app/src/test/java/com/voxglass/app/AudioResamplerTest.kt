@@ -40,4 +40,14 @@ class AudioResamplerTest {
         assertEquals(sample, AudioResampler.resampleTo16k(sample, 16_000))
         assertEquals(0, AudioResampler.resampleTo16k(FloatArray(0), 48_000).size)
     }
+
+    @Test
+    fun surround51PrioritizesCenterAndDropsLfe() {
+        // FL, FR, FC, LFE, BL, BR
+        val frame = floatArrayOf(0.0f, 0.0f, 0.8f, 1.0f, 0.0f, 0.0f)
+        val mono = AudioResampler.toMonoFloat(frame, frame.size, channels = 6)
+        assertEquals(1, mono.size)
+        // 0.50 * 0.8 = 0.40 (LFE=1.0 is completely ignored)
+        assertEquals(0.40f, mono[0], 1e-5f)
+    }
 }

@@ -93,6 +93,12 @@ void voxglass_dsp_stereo_cinema_to_mono(
     } else if (alpha > 0.25f) {
         alpha = 0.25f;
     }
+    float gain_alpha = 1.0f - expf(-1.0f / (0.020f * fs));
+    if (!isfinite(gain_alpha) || gain_alpha < 0.0001f) {
+        gain_alpha = 0.003f;
+    } else if (gain_alpha > 0.25f) {
+        gain_alpha = 0.25f;
+    }
 
     float mid_env = st->mid_env;
     float side_env = st->side_env;
@@ -112,7 +118,7 @@ void voxglass_dsp_stereo_cinema_to_mono(
         /* Centered dialogue keeps side ~= 0 => gain = 1.0. Wide stereo music/SFX smoothly ducks. */
         float g = mid_env / (mid_env + 0.65f * side_env + 1e-7f);
         g = clampf(g, 0.35f, 1.0f);
-        cinema_gain += 0.008f * (g - cinema_gain);
+        cinema_gain += gain_alpha * (g - cinema_gain);
 
         mono_out[i] = clampf(mid * cinema_gain, -1.0f, 1.0f);
     }
@@ -160,7 +166,14 @@ void voxglass_dsp_process_mono(
     }
 
     float rms_env = st->rms_env;
-    float env_alpha = (chunk_rms > rms_env) ? 0.45f : 0.18f;
+    float dt = (float)n / 16000.0f;
+    float tau = (chunk_rms > rms_env) ? 0.08f : 0.35f;
+    float env_alpha = 1.0f - expf(-dt / tau);
+    if (!isfinite(env_alpha) || env_alpha < 0.02f) {
+        env_alpha = 0.02f;
+    } else if (env_alpha > 0.85f) {
+        env_alpha = 0.85f;
+    }
     rms_env += env_alpha * (chunk_rms - rms_env);
     st->rms_env = rms_env;
 

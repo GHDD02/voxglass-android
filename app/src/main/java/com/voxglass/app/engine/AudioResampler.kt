@@ -22,6 +22,19 @@ object AudioResampler {
         if (frames <= 0) return FloatArray(0)
         if (ch == 1) return samples.copyOf(frames)
         val out = FloatArray(frames)
+        if (ch == 6) {
+            // Standard 5.1 layout: FL, FR, FC, LFE, BL, BR — prioritize center dialogue and drop LFE boom
+            for (i in 0 until frames) {
+                val b = i * 6
+                val v = 0.20f * samples[b] +
+                    0.20f * samples[b + 1] +
+                    0.50f * samples[b + 2] +
+                    0.05f * samples[b + 4] +
+                    0.05f * samples[b + 5]
+                out[i] = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f
+            }
+            return out
+        }
         val inv = 1f / ch
         for (i in 0 until frames) {
             var sum = 0f
@@ -29,7 +42,8 @@ object AudioResampler {
             for (c in 0 until ch) {
                 sum += samples[base + c]
             }
-            out[i] = (sum * inv).coerceIn(-1f, 1f)
+            val v = sum * inv
+            out[i] = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f
         }
         return out
     }

@@ -9,16 +9,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,12 +54,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,6 +95,7 @@ fun BubbleOverlayContent(
     state: LiveSessionState,
     settings: AppSettings,
     expanded: Boolean,
+    snappedRight: Boolean = true,
     onToggleExpanded: () -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (dx: Float, dy: Float) -> Unit,
@@ -126,7 +130,7 @@ fun BubbleOverlayContent(
         }
 
     Column(
-        horizontalAlignment = Alignment.End,
+        horizontalAlignment = if (snappedRight) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.padding(4.dp)
     ) {
@@ -365,11 +369,13 @@ fun BubbleOverlayContent(
 /**
  * Per-line floating movie subtitles inside a 100% transparent outer field.
  * Each line renders inside its own tightly wrapped frosted-glass pill block stacked with a clear gap.
+ * Empty/faded states shrink to zero bounds and report invisible so touches pass through underneath.
  */
 @Composable
 fun SubtitlesOverlayContent(
     state: LiveSessionState,
     settings: AppSettings,
+    onHasVisibleContentChanged: (Boolean) -> Unit = {},
     onVerticalDrag: (dy: Float) -> Unit,
     onCycleLang: () -> Unit,
     onCycleFontSize: () -> Unit,
@@ -380,6 +386,7 @@ fun SubtitlesOverlayContent(
 ) {
     var showToolbar by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val maxPillWidth = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(220).dp
 
     LaunchedEffect(state.subtitleLastActivityMs, state.subtitleLines.isNotEmpty(), state.isRecording, state.isDetectingLang, state.rejection) {
         nowMs = System.currentTimeMillis()
@@ -403,16 +410,21 @@ fun SubtitlesOverlayContent(
     val showRejectedHint = state.rejection != null && !state.isRecording && state.subtitleLines.isEmpty()
     val showIdleHint = !state.isRecording && !hasLiveLines && !showRejectedHint && showToolbar
 
-    val targetAlpha = when {
-        showToolbar -> 1f
-        hasLiveLines || showDetectingHint || showRejectedHint -> 1f
-        else -> 0f
+    val hasVisibleContent = showToolbar || hasLiveLines || showDetectingHint || showRejectedHint
+    LaunchedEffect(hasVisibleContent) {
+        onHasVisibleContentChanged(hasVisibleContent)
     }
+
+    val targetAlpha = if (hasVisibleContent) 1f else 0f
     val containerAlpha by animateFloatAsState(
         targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = if (targetAlpha > 0f) 160 else 420),
+        animationSpec = tween(durationMillis = if (targetAlpha > 0f) 160 else 360),
         label = "subFade"
     )
+
+    if (!hasVisibleContent && containerAlpha <= 0.01f) {
+        return
+    }
 
     val bgAlpha = settings.subtitleBgAlpha.coerceIn(0f, 0.95f)
     val isPureTransparent = bgAlpha <= 0.01f
@@ -424,12 +436,12 @@ fun SubtitlesOverlayContent(
         blurRadius = if (isPureTransparent) 10f else 4f
     )
 
-    // Outer field is STRICTLY 100% transparent — zero rectangle behind subtitle lines!
+    // Outer field is STRICTLY 100% transparent & WRAP_CONTENT — zero box behind subtitles!
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .wrapContentWidth()
             .background(Color.Transparent)
-            .padding(horizontal = 18.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .alpha(containerAlpha)
             .pointerInput(settings.subtitleTouchLocked) {
                 if (!settings.subtitleTouchLocked) {
@@ -441,7 +453,7 @@ fun SubtitlesOverlayContent(
             }
             .clickable(
                 enabled = !settings.subtitleTouchLocked,
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
                 showToolbar = !showToolbar
@@ -534,6 +546,7 @@ fun SubtitlesOverlayContent(
                     }
                     Box(
                         modifier = Modifier
+                            .widthIn(max = maxPillWidth)
                             .wrapContentWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(pillColor)
@@ -558,7 +571,9 @@ fun SubtitlesOverlayContent(
                                 shadow = shadow,
                                 textAlign = TextAlign.Center
                             ),
-                            maxLines = 1
+                            maxLines = 2,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -613,8 +628,10 @@ private fun SingleStatusPill(
     isPureTransparent: Boolean,
     shadow: Shadow
 ) {
+    val maxPillWidth = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(220).dp
     Box(
         modifier = Modifier
+            .widthIn(max = maxPillWidth)
             .wrapContentWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(pillColor)
@@ -636,7 +653,9 @@ private fun SingleStatusPill(
                 shadow = shadow,
                 textAlign = TextAlign.Center
             ),
-            maxLines = 1
+            maxLines = 2,
+            softWrap = true,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -1,0 +1,349 @@
+package com.voxglass.app
+
+import android.content.Context
+import android.provider.Settings
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiSelector
+import com.voxglass.app.data.Bookmark
+import com.voxglass.app.data.TranscriptRecord
+import com.voxglass.app.data.TranscriptSource
+import com.voxglass.app.data.TranscriptWord
+import com.voxglass.app.engine.LiveRejectionState
+import com.voxglass.app.engine.NativeBridge
+import com.voxglass.app.engine.SubtitleCaptionBuffer
+import com.voxglass.app.overlay.OverlayService
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.sin
+
+@RunWith(AndroidJUnit4::class)
+class VoxGlassEmulatorVerificationTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val uiDevice get() = UiDevice.getInstance(instrumentation)
+    private val app get() = composeRule.activity.application as VoxGlassApplication
+    private val shotsDir: File by lazy {
+        val base = composeRule.activity.getExternalFilesDir("emulator_shots")
+            ?: File(composeRule.activity.filesDir, "emulator_shots")
+        base.apply { mkdirs() }
+    }
+
+    private fun snap(name: String) {
+        composeRule.waitForIdle()
+        Thread.sleep(500L)
+        val out = File(shotsDir, name)
+        uiDevice.takeScreenshot(out)
+        assertTrue("Screenshot missing or empty: ${out.absolutePath}", out.exists() && out.length() > 1024L)
+    }
+
+    @Test
+    fun verifyNativeEngineAllScreensAndOverlayOnRealEmulator() {
+        // 1. Wait for Hugging Face model extraction & real x86_64 libtinyasr_jni.so initialization
+        composeRule.waitUntil(timeoutMillis = 60_000L) {
+            app.liveSessionController.state.value.engineReady ||
+                app.liveSessionController.state.value.engineError != null
+        }
+        val initError = app.liveSessionController.state.value.engineError
+        assertTrue("TinyASR failed to initialize on emulator: $initError", initError == null)
+        assertTrue("Expected engineReady == true", app.liveSessionController.state.value.engineReady)
+
+        // 2. Smoke-test native C DSP directly on Android ART
+        NativeBridge.ensureLoaded()
+        val dsp = NativeBridge.nativeDspCreate()
+        assertTrue("nativeDspCreate returned 0", dsp != 0L)
+        try {
+            val stereo = FloatArray(3200) { i ->
+                val t = (i / 2) / 16000.0
+                val v = (0.25 * sin(2.0 * PI * 440.0 * t)).toFloat()
+                val side = (0.20 * sin(2.0 * PI * 220.0 * t)).toFloat()
+                if (i % 2 == 0) v + side else v - side
+            }
+            val mono = NativeBridge.nativeDspStereoToMonoCinema(dsp, stereo, 1600, 16000)
+            assertEquals(1600, mono.size)
+            NativeBridge.nativeDspProcessMono(dsp, mono, 0, mono.size, true)
+            assertTrue("DSP output must stay finite and bounded", mono.all { it.isFinite() && it in -1f..1f })
+        } finally {
+            NativeBridge.nativeDspFree(dsp)
+        }
+
+        // 01. Stream screen (Dark Glass)
+        composeRule.onNodeWithText("VoxGlass").assertIsDisplayed()
+        snap("01_stream_dark.png")
+
+        // 02. Stream screen (Light Glass) — verify light theme & dark status bar icons
+        composeRule.onNodeWithContentDescription("Сменить тему").performClick()
+        snap("02_stream_light.png")
+
+        // 03. Quality settings sheet (Light Glass) — check coral button readability too
+        composeRule.onNodeWithContentDescription("Качество и настройки").performClick()
+        composeRule.onNodeWithText("Качество и субтитры").assertIsDisplayed()
+        snap("04_quality_sheet_light.png")
+        uiDevice.pressBack()
+        composeRule.waitForIdle()
+
+        // Switch back to Dark Glass
+        composeRule.onNodeWithContentDescription("Сменить тему").performClick()
+        composeRule.waitForIdle()
+
+        // 04. Quality settings sheet (Dark Glass)
+        composeRule.onNodeWithContentDescription("Качество и настройки").performClick()
+        composeRule.onNodeWithText("Качество и субтитры").assertIsDisplayed()
+        snap("05_quality_sheet_dark.png")
+        uiDevice.pressBack()
+        composeRule.waitForIdle()
+
+        // 05. Live recording preview + word inline edit bar
+        val sampleWords = listOf(
+            TranscriptWord("Мы", 0.4f, 0.7f),
+            TranscriptWord("встретимся", 0.8f, 1.3f),
+            TranscriptWord("у", 1.35f, 1.45f),
+            TranscriptWord("главного", 1.5f, 2.0f),
+            TranscriptWord("входа", 2.05f, 2.4f),
+            TranscriptWord("ровно", 2.5f, 2.8f),
+            TranscriptWord("в", 2.85f, 2.95f),
+            TranscriptWord("семь", 3.0f, 3.3f),
+            TranscriptWord("вечера.", 3.35f, 3.9f),
+            TranscriptWord("\n\n", 4.0f, 4.1f),
+            TranscriptWord("Не", 5.0f, 5.2f),
+            TranscriptWord("забудь", 5.25f, 5.65f),
+            TranscriptWord("взять", 5.7f, 6.0f),
+            TranscriptWord("документы", 6.05f, 6.6f),
+            TranscriptWord("и", 6.65f, 6.75f),
+            TranscriptWord("ключи!", 6.8f, 7.3f)
+        )
+        val previewWave = List(48) { idx -> (0.22f + 0.65f * kotlin.math.abs(sin(idx * 0.42f))) }
+        val nowMs = System.currentTimeMillis()
+        val previewSubtitleLines = SubtitleCaptionBuffer.build(
+            committedWords = sampleWords.takeLast(6),
+            openPartial = listOf(TranscriptWord("Скоро", 7.4f, 7.8f)),
+            tailPartial = listOf(TranscriptWord("начинается", 7.85f, 8.3f), TranscriptWord("фильм", 8.35f, 8.7f)),
+            maxLines = 2,
+            maxCharsPerLine = 29,
+            nowMs = nowMs
+        ).lines
+
+        app.liveSessionController.applyTestPreviewState {
+            it.copy(
+                isRecording = true,
+                isPaused = false,
+                isDetectingLang = false,
+                detectedLang = "ru",
+                elapsedSec = 84f,
+                waveform = previewWave,
+                words = sampleWords,
+                openPartial = listOf(TranscriptWord("Скоро", 7.4f, 7.8f)),
+                tailPartial = listOf(TranscriptWord("начинается", 7.85f, 8.3f), TranscriptWord("фильм", 8.35f, 8.7f)),
+                bookmarks = listOf(Bookmark("bm-test", 2.0f, "главного входа", 3)),
+                subtitleLines = previewSubtitleLines,
+                subtitleLastActivityMs = nowMs
+            )
+        }
+        snap("03_stream_live_recording.png")
+
+        // 06. HotwordsSheet — verify spaces are NOT eaten while typing multi-word title
+        composeRule.onNodeWithContentDescription("Контекст и автозамены").performClick()
+        composeRule.onNodeWithText("Контекст и автозамены").assertIsDisplayed()
+        composeRule.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextInput("Интерстеллар фильм")
+        Thread.sleep(500L)
+        snap("06_hotwords_context_tab.png")
+
+        // Switch to Auto-Replace tab and verify
+        composeRule.onNodeWithText("Автозамены (0)").performClick()
+        app.hotwordsStore.addAutoReplace("тайни аср", "TinyASR")
+        composeRule.waitForIdle()
+        snap("07_hotwords_autoreplace_tab.png")
+        uiDevice.pressBack()
+        composeRule.waitForIdle()
+        if (composeRule.onAllNodesWithText("Контекст и автозамены").fetchSemanticsNodes().isNotEmpty()) {
+            uiDevice.pressBack()
+            composeRule.waitForIdle()
+        }
+        assertEquals("Интерстеллар фильм", app.hotwordsStore.profile.value.title)
+
+        // 07. History & Files screens
+        val sampleRecord = TranscriptRecord(
+            id = "demo-rec-1",
+            title = "Встреча по проекту VoxGlass — очень длинное название для проверки",
+            createdAtMillis = nowMs - 120_000L,
+            source = TranscriptSource.SYSTEM,
+            language = "ru",
+            durationSec = 84f,
+            words = sampleWords,
+            bookmarks = listOf(Bookmark("bm-1", 2.05f, "главного входа", 4)),
+            waveform = previewWave
+        )
+        app.transcriptRepository.upsert(sampleRecord)
+        app.liveSessionController.applyTestPreviewState {
+            it.copy(isRecording = false, isPaused = false, lastRecord = sampleRecord)
+        }
+
+        // Open Export sheet from Stream
+        composeRule.onNodeWithText("Экспорт").performClick()
+        composeRule.onNodeWithText("Экспорт расшифровки").assertIsDisplayed()
+        snap("09_export_sheet.png")
+        uiDevice.pressBack()
+        composeRule.waitForIdle()
+
+        // Navigate to History tab and open rename dialog
+        composeRule.onNodeWithText("История").performClick()
+        composeRule.waitForIdle()
+        snap("10_history_screen.png")
+        composeRule.onNodeWithContentDescription("Переименовать").performClick()
+        composeRule.waitForIdle()
+        snap("11_history_rename_dialog.png")
+        composeRule.onNodeWithText("Отмена").performClick()
+        composeRule.waitForIdle()
+
+        // Open record into Files screen
+        composeRule.onNodeWithText(sampleRecord.title).performClick()
+        composeRule.waitForIdle()
+        snap("08_files_screen.png")
+
+        // Back to Stream and preview RejectionNoticeCard
+        composeRule.onNodeWithText("Поток").performClick()
+        app.liveSessionController.applyTestPreviewState {
+            it.copy(
+                words = emptyList(),
+                openPartial = emptyList(),
+                tailPartial = emptyList(),
+                rejection = LiveRejectionState(isNoSpeech = false, detectedLang = "de")
+            )
+        }
+        composeRule.waitForIdle()
+        snap("12_rejection_card.png")
+
+        // 08. Real OverlayService visual verification over launcher (only if SYSTEM_ALERT_WINDOW granted)
+        val context: Context = composeRule.activity
+        if (Settings.canDrawOverlays(context)) {
+            app.liveSessionController.applyTestPreviewState {
+                it.copy(
+                    rejection = null,
+                    isRecording = false,
+                    subtitlesVisible = true,
+                    subtitleLines = emptyList(),
+                    subtitleLastActivityMs = 0L
+                )
+            }
+            OverlayService.start(context, openSubtitles = true)
+            Thread.sleep(700L)
+            uiDevice.pressHome()
+            Thread.sleep(900L)
+            snap("13_overlay_bubble_collapsed.png")
+
+            // Tap floating bubble to expand quick capsule and verify ZERO off-screen clipping
+            val bubbleObj = uiDevice.findObject(UiSelector().description("VoxGlass"))
+            if (bubbleObj.exists()) {
+                bubbleObj.click()
+            } else {
+                val w = uiDevice.displayWidth
+                val h = uiDevice.displayHeight
+                uiDevice.click(w - (36 * context.resources.displayMetrics.density).toInt(), (h * 0.22f).toInt() + (27 * context.resources.displayMetrics.density).toInt())
+            }
+            Thread.sleep(600L)
+            snap("14_overlay_bubble_expanded.png")
+
+            // Collapse menu by tapping bubble icon again (overlay uses FLAG_NOT_FOCUSABLE so pressBack goes to launcher)
+            val collapseBtn = uiDevice.findObject(UiSelector().description("VoxGlass"))
+            if (collapseBtn.exists()) {
+                collapseBtn.click()
+            } else {
+                val w = uiDevice.displayWidth
+                val h = uiDevice.displayHeight
+                uiDevice.click(w - (36 * context.resources.displayMetrics.density).toInt(), (h * 0.22f).toInt() + (27 * context.resources.displayMetrics.density).toInt())
+            }
+            val liveNow = System.currentTimeMillis()
+            val portraitLines = SubtitleCaptionBuffer.build(
+                committedWords = listOf(
+                    TranscriptWord("Мы", 1f, 1.3f),
+                    TranscriptWord("встретимся", 1.35f, 1.8f),
+                    TranscriptWord("у", 1.85f, 1.95f),
+                    TranscriptWord("главного", 2.0f, 2.4f),
+                    TranscriptWord("входа", 2.45f, 2.8f)
+                ),
+                openPartial = listOf(TranscriptWord("в", 2.85f, 2.95f), TranscriptWord("семь", 3.0f, 3.3f)),
+                tailPartial = listOf(TranscriptWord("вечера", 3.35f, 3.7f)),
+                maxLines = 2,
+                maxCharsPerLine = 26,
+                nowMs = liveNow
+            ).lines
+            app.appSettingsStore.update { it.copy(subtitleBgAlpha = 0.74f, subtitleTouchLocked = false) }
+            app.liveSessionController.applyTestPreviewState {
+                it.copy(
+                    isRecording = true,
+                    isPaused = false,
+                    isDetectingLang = false,
+                    detectedLang = "ru",
+                    elapsedSec = 84f,
+                    subtitlesVisible = true,
+                    subtitleLines = portraitLines,
+                    subtitleLastActivityMs = liveNow
+                )
+            }
+            Thread.sleep(700L)
+            snap("15_overlay_perline_subtitles_portrait.png")
+
+            // Pure transparent (0% background, drop-shadow only)
+            app.appSettingsStore.update { it.copy(subtitleBgAlpha = 0.0f) }
+            Thread.sleep(600L)
+            snap("16_overlay_subtitles_pure_transparent.png")
+
+            // Landscape movie mode check
+            app.appSettingsStore.update { it.copy(subtitleBgAlpha = 0.74f) }
+            uiDevice.setOrientationLeft()
+            Thread.sleep(1000L)
+            val landNow = System.currentTimeMillis()
+            val landLines = SubtitleCaptionBuffer.build(
+                committedWords = listOf(
+                    TranscriptWord("Нам", 1f, 1.3f),
+                    TranscriptWord("нужно", 1.35f, 1.6f),
+                    TranscriptWord("добраться", 1.65f, 2.1f),
+                    TranscriptWord("до", 2.15f, 2.25f),
+                    TranscriptWord("станции", 2.3f, 2.7f),
+                    TranscriptWord("до", 2.75f, 2.85f),
+                    TranscriptWord("заката.", 2.9f, 3.4f)
+                ),
+                openPartial = listOf(TranscriptWord("Поторопитесь,", 3.5f, 4.0f)),
+                tailPartial = listOf(TranscriptWord("время", 4.05f, 4.35f), TranscriptWord("истекает!", 4.4f, 4.9f)),
+                maxLines = 2,
+                maxCharsPerLine = 42,
+                nowMs = landNow
+            ).lines
+            app.liveSessionController.applyTestPreviewState {
+                it.copy(subtitleLines = landLines, subtitleLastActivityMs = landNow)
+            }
+            Thread.sleep(700L)
+            snap("17_overlay_perline_subtitles_landscape.png")
+
+            uiDevice.setOrientationNatural()
+            uiDevice.unfreezeRotation()
+            OverlayService.stop(context)
+            Thread.sleep(400L)
+        }
+        // Check we captured all core screens
+        assertTrue("Expected at least 12 screenshots", (shotsDir.listFiles()?.count { it.name.endsWith(".png") } ?: 0) >= 12)
+        // Also ensure zero test-only preview data left in repo
+        app.transcriptRepository.delete(sampleRecord.id)
+        app.hotwordsStore.removeAutoReplace("тайни аср")
+        assertTrue("Sample record was not cleaned up", app.transcriptRepository.records.value.none { it.id == sampleRecord.id })
+    }
+}

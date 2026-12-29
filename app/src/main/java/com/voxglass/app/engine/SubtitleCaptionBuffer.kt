@@ -22,6 +22,9 @@ data class SubtitleSnapshot(
 
 object SubtitleCaptionBuffer {
 
+    private const val SCENE_PAUSE_GAP_SEC = 2.5f
+    private const val MAX_DIALOGUE_AGE_SEC = 7.5f
+
     private data class TaggedToken(
         val text: String,
         val join: Boolean,
@@ -29,9 +32,10 @@ object SubtitleCaptionBuffer {
     )
 
     fun recommendedCharsPerLine(isLandscape: Boolean, subtitleFontSp: Int): Int {
-        val base = if (isLandscape) 52f else 33f
+        // Tuned conservatively for wide Cyrillic glyphs (Ш, Щ, Ж, Ю, М)
+        val base = if (isLandscape) 46f else 29f
         val scaled = base * (18f / subtitleFontSp.coerceIn(14, 28).toFloat())
-        return scaled.toInt().coerceIn(20, 66)
+        return scaled.toInt().coerceIn(18, 60)
     }
 
     fun build(
@@ -46,33 +50,14 @@ object SubtitleCaptionBuffer {
         val clampedLines = maxLines.coerceIn(1, 3)
         val clampedWidth = maxCharsPerLine.coerceIn(16, 80)
 
-        // Take only recent committed words after the last paragraph break if newer speech exists
-        val recentCommitted = extractRecentWindow(committedWords, maxWords = 45)
-        val processedStableWords = if (rules.isNotEmpty()) {
-            TextPostProcessor.processWords(recentCommitted + openPartial, rules)
-        } else {
-            recentCommitted + openPartial
-        }
-        val processedTailWords = if (rules.isNotEmpty()) {
-            TextPostProcessor.processWords(tailPartial, rules)
-        } else {
-            tailPartial
-        }
+        val recentCommitted = extractRecentWindow(committedWords, openPartial, tailPartial, maxWords = 45)
+        val stableRaw = recentCommitted + openPartial
+        val combinedRaw = stableRaw + tailPartial
 
-        val tokens = ArrayList<TaggedToken>(processedStableWords.size + processedTailWords.size)
-        for (w in processedStableWords) {
-            if (w.text == "\n" || w.text == "\n\n") continue
-            val t = w.text.replace('\n', ' ').trim()
-            if (t.isNotEmpty()) {
-                tokens.add(TaggedToken(text = t, join = w.join, isTail = false))
-            }
-        }
-        for (w in processedTailWords) {
-            if (w.text == "\n" || w.text == "\n\n") continue
-            val t = w.text.replace('\n', ' ').trim()
-            if (t.isNotEmpty()) {
-                tokens.add(TaggedToken(text = t, join = w.join, isTail = true))
-            }
+        val tokens = if (rules.isNotEmpty() && combinedRaw.isNotEmpty()) {
+            buildUnifiedTokensWithRules(stableRaw, tailPartial, rules)
+        } else {
+            buildPlainTokens(stableRaw, isTail = false) + buildPlainTokens(tailPartial, isTail = true)
         }
 
         if (tokens.isEmpty()) {
@@ -90,7 +75,6 @@ object SubtitleCaptionBuffer {
             val s = stableBuf.toString().trim()
             val t = tailBuf.toString().trimEnd()
             if (s.isNotEmpty() || t.isNotBlank()) {
-                // If stable is empty, also trim leading spaces from tail so pill wraps tightly
                 val cleanTail = if (s.isEmpty()) t.trimStart() else t
                 wrapped.add(SubtitleLine(stableText = s, liveTailText = cleanTail))
             }
@@ -130,19 +114,120 @@ object SubtitleCaptionBuffer {
         )
     }
 
-    private fun extractRecentWindow(committedWords: List<TranscriptWord>, maxWords: Int): List<TranscriptWord> {
+    private fun buildPlainTokens(words: List<TranscriptWord>, isTail: Boolean): List<TaggedToken> {
+        if (words.isEmpty()) return emptyList()
+        val out = ArrayList<TaggedToken>(words.size)
+        for (w in words) {
+            if (w.text == "\n" || w.text == "\n\n") continue
+            val t = w.text.replace('\n', ' ').trim()
+            if (t.isNotEmpty()) {
+                out.add(TaggedToken(text = t, join = w.join, isTail = isTail))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Applies AutoReplace rules across the combined [stable + tail] stream so multi-word rules
+     * straddling the live boundary take effect immediately, preserving `isTail` styling.
+     */
+    private fun buildUnifiedTokensWithRules(
+        stableWords: List<TranscriptWord>,
+        tailWords: List<TranscriptWord>,
+        rules: List<AutoReplaceRule>
+    ): List<TaggedToken> {
+        val cleanStable = stableWords.filter { it.text != "\n" && it.text != "\n\n" && it.text.isNotBlank() }
+        val cleanTail = tailWords.filter { it.text != "\n" && it.text != "\n\n" && it.text.isNotBlank() }
+        val all = cleanStable + cleanTail
+        if (all.isEmpty()) return emptyList()
+
+        // Mark tail words via unique sentinel timestamps only when tail exists, or track start/end boundary
+        val tailStartSec = cleanTail.firstOrNull()?.start
+        val tailBoundaryCount = cleanStable.size
+
+        // Tag via placeholder map using index-less rule processing + exact prefix check when possible
+        val processedStable = TextPostProcessor.processWords(cleanStable, rules)
+        val processedTail = TextPostProcessor.processWords(cleanTail, rules)
+
+        // Detect if a multi-word rule spans stable -> tail boundary
+        val unified = TextPostProcessor.processWords(all, rules)
+        if (unified.size == processedStable.size + processedTail.size) {
+            return buildPlainTokens(processedStable, isTail = false) + buildPlainTokens(processedTail, isTail = true)
+        }
+
+        // Cross-boundary replacement occurred: match stable prefix length, mark remaining tokens as tail
+        val out = ArrayList<TaggedToken>(unified.size)
+        var matchedPrefix = 0
+        while (matchedPrefix < unified.size && matchedPrefix < processedStable.size &&
+            unified[matchedPrefix].text == processedStable[matchedPrefix].text
+        ) {
+            matchedPrefix++
+        }
+        unified.forEachIndexed { idx, w ->
+            val t = w.text.replace('\n', ' ').trim()
+            if (t.isNotEmpty()) {
+                val isTail = when {
+                    tailStartSec != null && idx >= matchedPrefix && w.end >= tailStartSec -> true
+                    tailBoundaryCount == 0 -> true
+                    else -> idx >= matchedPrefix && cleanTail.isNotEmpty()
+                }
+                out.add(TaggedToken(text = t, join = w.join, isTail = isTail))
+            }
+        }
+        return out
+    }
+
+    private fun extractRecentWindow(
+        committedWords: List<TranscriptWord>,
+        openPartial: List<TranscriptWord>,
+        tailPartial: List<TranscriptWord>,
+        maxWords: Int
+    ): List<TranscriptWord> {
         if (committedWords.isEmpty()) return emptyList()
-        val lastParagraphIdx = committedWords.indexOfLast { it.text == "\n\n" }
-        val tailSlice = if (lastParagraphIdx in 0 until committedWords.lastIndex) {
-            val afterBreak = committedWords.subList(lastParagraphIdx + 1, committedWords.size)
-            if (afterBreak.any { it.text.isNotBlank() && it.text != "\n" }) afterBreak else committedWords
-        } else {
-            committedWords
+
+        val firstPartial = openPartial.firstOrNull { it.text != "\n" && it.text != "\n\n" && it.text.isNotBlank() }
+            ?: tailPartial.firstOrNull { it.text != "\n" && it.text != "\n\n" && it.text.isNotBlank() }
+        val lastPartial = tailPartial.lastOrNull { it.text != "\n" && it.text != "\n\n" && it.text.isNotBlank() }
+            ?: openPartial.lastOrNull { it.text != "\n" && it.text != "\n\n" && it.text.isNotBlank() }
+
+        val lastCommitted = committedWords.lastOrNull { it.text != "\n" && it.text != "\n\n" && it.text.isNotBlank() }
+            ?: return emptyList()
+
+        val hasTiming = lastCommitted.end > 0f || (firstPartial?.start ?: 0f) > 0f
+        if (hasTiming && firstPartial != null && firstPartial.start > 0f &&
+            (firstPartial.start - lastCommitted.end) > SCENE_PAUSE_GAP_SEC
+        ) {
+            // New movie scene started after a pause — clear ghost words from the previous scene
+            return emptyList()
         }
-        return if (tailSlice.size > maxWords) {
-            tailSlice.subList(tailSlice.size - maxWords, tailSlice.size)
-        } else {
-            tailSlice
+
+        val referenceEndSec = maxOf(lastCommitted.end, lastPartial?.end ?: 0f)
+        val collected = ArrayList<TranscriptWord>(minOf(maxWords, committedWords.size))
+        var prevKeptWord: TranscriptWord? = null
+
+        for (i in committedWords.lastIndex downTo 0) {
+            val w = committedWords[i]
+            if (w.text == "\n\n") {
+                if (collected.isNotEmpty()) break
+                continue
+            }
+            if (w.text == "\n" || w.text.isBlank()) {
+                continue
+            }
+            if (hasTiming) {
+                if (prevKeptWord != null && (prevKeptWord.start - w.end) > SCENE_PAUSE_GAP_SEC) {
+                    break
+                }
+                if (referenceEndSec > 0f && w.end > 0f && (referenceEndSec - w.end) > MAX_DIALOGUE_AGE_SEC) {
+                    break
+                }
+            }
+            collected.add(w)
+            prevKeptWord = w
+            if (collected.size >= maxWords) break
         }
+
+        collected.reverse()
+        return collected
     }
 }

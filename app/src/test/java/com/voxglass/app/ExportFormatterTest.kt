@@ -73,4 +73,34 @@ class ExportFormatterTest {
         val name = ExportFormatter.buildSafeFileName("Встреча: Итоги/Q4*?", ExportFormat.SRT)
         assertEquals("Встреча_ Итоги_Q4_.srt", name)
     }
+
+    @Test
+    fun srtClampsOverlappingCueEndsAndWrapsLongLines() {
+        val rec = TranscriptRecord(
+            id = "rec-2",
+            title = "Long cue",
+            createdAtMillis = 1767000000000L,
+            source = TranscriptSource.FILE,
+            language = "ru",
+            durationSec = 10f,
+            words = listOf(
+                TranscriptWord("Очень", 0.0f, 0.05f),
+                TranscriptWord("\n", 0.06f, 0.06f),
+                TranscriptWord("Длинное", 0.25f, 0.7f),
+                TranscriptWord("предложение", 0.75f, 1.3f),
+                TranscriptWord("для", 1.35f, 1.6f),
+                TranscriptWord("проверки", 1.65f, 2.2f),
+                TranscriptWord("переноса", 2.25f, 2.7f),
+                TranscriptWord("на", 2.75f, 2.9f),
+                TranscriptWord("две", 2.95f, 3.2f),
+                TranscriptWord("строки.", 3.25f, 3.8f)
+            )
+        )
+        val srt = ExportFormatter.format(rec, ExportFormat.SRT)
+        // Cue 1 min duration (0.0 + 0.4 = 0.400) must clamp to cue 2 start - 0.01 = 0.240
+        assertTrue("Expected clamped end 00:00:00,240 in:\n$srt", srt.contains("00:00:00,000 --> 00:00:00,240"))
+        // Cue 2 (>42 chars) must wrap onto 2 lines
+        val cue2Lines = srt.substringAfter("00:00:00,250 --> 00:00:03,800\n").lines()
+        assertEquals("Expected 2 wrapped lines, got: $cue2Lines", 2, cue2Lines.size)
+    }
 }

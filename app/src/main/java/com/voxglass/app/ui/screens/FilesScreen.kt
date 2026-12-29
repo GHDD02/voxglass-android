@@ -1,5 +1,6 @@
 package com.voxglass.app.ui.screens
 
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
@@ -43,6 +44,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voxglass.app.data.LanguageMode
@@ -67,6 +70,7 @@ import com.voxglass.app.ui.components.WaveformCanvas
 import com.voxglass.app.ui.components.findMatchWordIndices
 import com.voxglass.app.ui.theme.LocalGlassPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun FilesScreen(
@@ -92,10 +96,12 @@ fun FilesScreen(
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     var searchQuery by remember { mutableStateOf("") }
     var activeMatchIdx by remember { mutableIntStateOf(0) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playerReady by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackPosSec by remember { mutableFloatStateOf(0f) }
     var playbackDurationSec by remember { mutableFloatStateOf(0f) }
@@ -104,39 +110,63 @@ fun FilesScreen(
     val playableUri = activeAudioUri ?: activeRecord?.audioPath
 
     DisposableEffect(playableUri) {
+        var disposed = false
         var mp: MediaPlayer? = null
+        playerReady = false
+        isPlaying = false
+        playbackPosSec = 0f
         if (!playableUri.isNullOrBlank()) {
             mp = runCatching {
                 MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
                     val uri = if (playableUri.startsWith("content://") || playableUri.startsWith("file://")) {
                         Uri.parse(playableUri)
                     } else {
                         Uri.fromFile(java.io.File(playableUri))
                     }
                     setDataSource(context, uri)
-                    prepare()
-                    setOnCompletionListener {
-                        isPlaying = false
-                        playbackPosSec = 0f
+                    setOnPreparedListener { prepared ->
+                        if (!disposed) {
+                            playbackDurationSec = (prepared.duration / 1000f).coerceAtLeast(0f)
+                            player = prepared
+                            playerReady = true
+                        }
                     }
-                    playbackDurationSec = (duration / 1000f).coerceAtLeast(0f)
+                    setOnErrorListener { _, _, _ ->
+                        if (!disposed) {
+                            playerReady = false
+                            isPlaying = false
+                        }
+                        true
+                    }
+                    setOnCompletionListener {
+                        if (!disposed) {
+                            isPlaying = false
+                            playbackPosSec = 0f
+                        }
+                    }
+                    prepareAsync()
                 }
             }.getOrNull()
         }
-        player = mp
-        isPlaying = false
-        playbackPosSec = 0f
 
         onDispose {
+            disposed = true
             runCatching { mp?.stop() }
             runCatching { mp?.release() }
             player = null
+            playerReady = false
             isPlaying = false
         }
     }
 
-    LaunchedEffect(isPlaying, player) {
-        while (isPlaying && player != null) {
+    LaunchedEffect(isPlaying, player, playerReady) {
+        while (isPlaying && player != null && playerReady) {
             playbackPosSec = ((player?.currentPosition ?: 0) / 1000f).coerceAtLeast(0f)
             delay(80L)
         }
@@ -263,7 +293,8 @@ fun FilesScreen(
                             color = palette.ink,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (activeRecord != null) {
@@ -463,7 +494,12 @@ fun FilesScreen(
                             onWordTap = { idx ->
                                 words.getOrNull(idx)?.let { w -> seekToSec(w.start) }
                             },
-                            onScrollToLatest = {},
+                            onScrollToLatest = {
+                                scope.launch {
+                                    val target = listState.layoutInfo.totalItemsCount - 1
+                                    if (target >= 0) listState.animateScrollToItem(target)
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }

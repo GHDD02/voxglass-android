@@ -217,10 +217,27 @@ object AudioDecoder {
         return when (pcmEncoding) {
             AudioFormat.ENCODING_PCM_FLOAT -> {
                 val count = bytes.size / 4
-                FloatArray(count) { bb.float.coerceIn(-1f, 1f) }
+                FloatArray(count) { bb.float.let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f } }
             }
             AudioFormat.ENCODING_PCM_8BIT -> {
                 FloatArray(bytes.size) { ((bytes[it].toInt() and 0xFF) - 128) / 128f }
+            }
+            // Android 12+ AudioFormat.ENCODING_PCM_24BIT_PACKED (21)
+            21 -> {
+                val count = bytes.size / 3
+                FloatArray(count) { i ->
+                    val o = i * 3
+                    val raw = (bytes[o].toInt() and 0xFF) or
+                        ((bytes[o + 1].toInt() and 0xFF) shl 8) or
+                        (bytes[o + 2].toInt() shl 16)
+                    val signed = (raw shl 8) shr 8
+                    (signed / 8_388_608f).coerceIn(-1f, 1f)
+                }
+            }
+            // Android 12+ AudioFormat.ENCODING_PCM_32BIT (22)
+            22 -> {
+                val count = bytes.size / 4
+                FloatArray(count) { (bb.int / 2_147_483_648f).coerceIn(-1f, 1f) }
             }
             else -> {
                 val count = bytes.size / 2

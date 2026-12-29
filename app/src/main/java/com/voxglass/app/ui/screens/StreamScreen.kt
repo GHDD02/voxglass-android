@@ -66,6 +66,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voxglass.app.data.Bookmark
@@ -152,6 +153,12 @@ fun StreamScreen(
         editingText = if (idx != null) words.getOrNull(idx)?.text.orEmpty() else ""
     }
 
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            selectedWordIndex = null
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -180,34 +187,38 @@ fun StreamScreen(
                         modifier = Modifier.size(19.dp)
                     )
                 }
-                Spacer(Modifier.width(10.dp))
-                Column {
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "VoxGlass",
                         color = palette.ink,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.3).sp
+                        letterSpacing = (-0.3).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     val statusLabel = when {
                         isRecording && isPaused -> "Пауза · ${formatDuration(elapsedSec)}"
-                        isRecording && isDetectingLang -> "Определение языка…"
-                        isRecording -> "Слушаю (${detectedLang.uppercase().ifEmpty { "RU/EN" }}) · ${formatDuration(elapsedSec)}"
+                        isRecording && isDetectingLang -> "Определяю язык…"
+                        isRecording -> "Запись · ${detectedLang.uppercase().ifEmpty { "RU/EN" }} · ${formatDuration(elapsedSec)}"
                         detectedLang.isNotEmpty() -> "Офлайн · ${detectedLang.uppercase()}"
                         else -> "Офлайн · RU / EN"
                     }
                     Text(
                         text = statusLabel,
                         color = if (isRecording && !isPaused) palette.coralText else palette.inkMuted,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-
+            Spacer(Modifier.width(4.dp))
             IconButton(
                 onClick = onToggleOverlay,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(if (overlayRunning) palette.accentSoft else palette.glassInset)
                     .border(
@@ -223,7 +234,7 @@ fun StreamScreen(
                     modifier = Modifier.size(17.dp)
                 )
             }
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(4.dp))
             GlassPill(selected = hotwordsCount > 0, onClick = onOpenHotwords) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -233,7 +244,7 @@ fun StreamScreen(
                         modifier = Modifier.size(15.dp)
                     )
                     if (hotwordsCount > 0) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(3.dp))
                         Text(
                             "$hotwordsCount",
                             color = palette.accentText,
@@ -243,11 +254,11 @@ fun StreamScreen(
                     }
                 }
             }
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(4.dp))
             IconButton(
                 onClick = onOpenQualitySettings,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(if (highQualityBeam) palette.accentSoft else palette.glassInset)
                     .border(1.dp, palette.glassBorder, CircleShape)
@@ -259,11 +270,11 @@ fun StreamScreen(
                     modifier = Modifier.size(17.dp)
                 )
             }
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(4.dp))
             IconButton(
                 onClick = onToggleTheme,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(palette.glassInset)
                     .border(1.dp, palette.glassBorder, CircleShape)
@@ -668,7 +679,7 @@ fun StreamScreen(
                         ) {
                             Text(
                                 text = "Готово",
-                                color = palette.ink,
+                                color = palette.coralInk,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )

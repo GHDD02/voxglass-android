@@ -171,7 +171,7 @@ fun QualitySettingsSheet(
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (overlayRunning) palette.coral else palette.accent,
-                    contentColor = if (overlayRunning) palette.ink else palette.accentInk
+                    contentColor = if (overlayRunning) palette.coralInk else palette.accentInk
                 ),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier

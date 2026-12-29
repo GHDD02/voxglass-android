@@ -6,6 +6,12 @@ plugins {
 }
 
 val skipNativeBuild = project.findProperty("skipNativeBuild")?.toString()?.toBooleanStrictOrNull() == true
+val requestedAbis = project.findProperty("abiFilters")?.toString()
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?.takeIf { it.isNotEmpty() }
+    ?: listOf("arm64-v8a")
 val releaseStoreFile = System.getenv("VOXGLASS_KEYSTORE_PATH")
 val releaseStorePassword = System.getenv("VOXGLASS_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("VOXGLASS_KEY_ALIAS")
@@ -19,13 +25,13 @@ android {
         applicationId = "com.voxglass.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += requestedAbis
         }
 
         if (!skipNativeBuild) {
@@ -133,10 +139,17 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.uiautomator)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

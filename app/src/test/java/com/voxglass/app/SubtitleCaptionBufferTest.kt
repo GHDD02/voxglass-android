@@ -84,5 +84,71 @@ class SubtitleCaptionBufferTest {
         val bigFont = SubtitleCaptionBuffer.recommendedCharsPerLine(isLandscape = true, subtitleFontSp = 24)
         assertTrue(landscape > portrait)
         assertTrue(bigFont < landscape)
+        assertTrue(portrait <= 30)
+    }
+
+    @Test
+    fun clearsGhostWordsAfterScenePauseGap() {
+        val committed = listOf(
+            TranscriptWord("Прошлая", 1.0f, 1.4f),
+            TranscriptWord("сцена", 1.5f, 1.9f),
+            TranscriptWord("завершена.", 2.0f, 2.5f)
+        )
+        val newScene = listOf(
+            TranscriptWord("Новая", 6.0f, 6.4f),
+            TranscriptWord("реплика", 6.5f, 6.9f)
+        )
+        val snap = SubtitleCaptionBuffer.build(
+            committedWords = committed,
+            openPartial = newScene,
+            tailPartial = emptyList(),
+            maxLines = 2,
+            maxCharsPerLine = 40,
+            nowMs = 9000L
+        )
+        assertEquals(1, snap.lines.size)
+        assertEquals("Новая реплика", snap.lines[0].stableText)
+    }
+
+    @Test
+    fun appliesMultiWordAutoReplaceAcrossOpenAndTailBoundary() {
+        val open = listOf(TranscriptWord("Привет,", 0.0f, 0.4f), TranscriptWord("тайни", 0.5f, 0.8f))
+        val tail = listOf(TranscriptWord("аср", 0.9f, 1.2f))
+        val snap = SubtitleCaptionBuffer.build(
+            committedWords = emptyList(),
+            openPartial = open,
+            tailPartial = tail,
+            maxLines = 2,
+            maxCharsPerLine = 40,
+            rules = listOf(AutoReplaceRule("тайни аср", "TinyASR")),
+            nowMs = 2000L
+        )
+        val fullLine = snap.lines.joinToString(" ") { it.stableText + it.liveTailText }
+        assertTrue("Expected TinyASR in '$fullLine'", fullLine.contains("TinyASR"))
+    }
+
+    @Test
+    fun dropsOldCommittedWordsOlderThanDialogueAgeLimit() {
+        val committed = listOf(
+            TranscriptWord("Старая", 0.0f, 0.5f),
+            TranscriptWord("строка", 0.6f, 1.0f),
+            TranscriptWord("Середина", 3.0f, 3.5f),
+            TranscriptWord("потока", 3.6f, 4.0f),
+            TranscriptWord("Свежее", 6.0f, 6.5f),
+            TranscriptWord("слово", 6.6f, 7.0f),
+            TranscriptWord("прямо", 8.0f, 8.4f),
+            TranscriptWord("сейчас", 8.5f, 9.0f)
+        )
+        val snap = SubtitleCaptionBuffer.build(
+            committedWords = committed,
+            openPartial = emptyList(),
+            tailPartial = emptyList(),
+            maxLines = 3,
+            maxCharsPerLine = 40,
+            nowMs = 10_000L
+        )
+        val joined = snap.lines.joinToString(" ") { it.stableText + it.liveTailText }
+        assertTrue(!joined.contains("Старая"))
+        assertTrue(joined.contains("Свежее"))
     }
 }

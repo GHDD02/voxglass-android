@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -143,7 +144,11 @@ fun ExportSheet(
 
             Spacer(Modifier.height(12.dp))
             Text(
-                text = preview.take(1400).ifEmpty { "Текст пока пуст." },
+                text = when {
+                    preview.isEmpty() -> "Текст пока пуст."
+                    preview.length > 1400 -> preview.take(1400) + "\n…"
+                    else -> preview
+                },
                 color = palette.inkSoft,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
@@ -166,6 +171,7 @@ fun ExportSheet(
                 Button(
                     onClick = { onCopy(preview) },
                     modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.glassFillStrong,
                         contentColor = palette.ink
@@ -174,11 +180,12 @@ fun ExportSheet(
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null)
                     Spacer(Modifier.width(5.dp))
-                    Text("Копия", fontSize = 12.sp)
+                    Text("Копия", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = { onShare(preview, format) },
                     modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.glassFillStrong,
                         contentColor = palette.ink
@@ -187,7 +194,7 @@ fun ExportSheet(
                 ) {
                     Icon(Icons.Rounded.Share, contentDescription = null)
                     Spacer(Modifier.width(5.dp))
-                    Text("Поделиться", fontSize = 12.sp)
+                    Text("Поделиться", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
             Spacer(Modifier.height(8.dp))

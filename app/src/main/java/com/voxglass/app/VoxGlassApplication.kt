@@ -37,5 +37,12 @@ class VoxGlassApplication : Application() {
             hotwordsStore = hotwordsStore,
             settingsStore = appSettingsStore
         )
+        Thread {
+            runCatching { transcriptRepository.pruneOrphanedRecordings() }
+        }.apply {
+            name = "voxglass-wav-prune"
+            isDaemon = true
+            start()
+        }
     }
 }

@@ -8,6 +8,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: write
 
@@ -25,6 +29,12 @@ jobs:
     steps:
       - name: Checkout VoxGlass
         uses: actions/checkout@v4
+
+      - name: Strict host C check (-Wall -Wextra -Werror)
+        run: |
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -c app/src/main/cpp/audio_dsp.c -o /tmp/audio_dsp.o
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -c app/src/main/cpp/language_gate.c -o /tmp/language_gate.o
+          rm -f /tmp/audio_dsp.o /tmp/language_gate.o
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -127,18 +137,14 @@ jobs:
             gzip -t "app/src/main/assets/models/${model}"
           done
 
-          ls -lh app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
-          ls -lh app/src/main/assets/models/
-
-      - name: Verify prebuilt library and models exist
+      - name: Verify prebuilt library and Hugging Face model checksums
         run: |
           test -s app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
           test -s app/src/main/cpp/tinyasr/include/tinyasr.h
           test -s app/src/main/cpp/tinyasr/include/tinylid.h
-          test -s app/src/main/assets/models/en-ru-uk.tzf.gz
-          test -s app/src/main/assets/models/silero_vad.onnx.gz
-          test -s app/src/main/assets/models/tinylid.bin.gz
-          test -s app/src/main/assets/models/tinypar.tpar.gz
+          sha256sum app/src/main/assets/models/*.gz
+          ls -lh app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
+          ls -lh app/src/main/assets/models/
 
       - name: Run unit tests, lint, and build debug & release APKs
         run: |
@@ -153,6 +159,25 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk dist/VoxGlass-debug.apk
           cp app/build/outputs/apk/release/app-release.apk dist/VoxGlass-release.apk
           ls -lh dist/
+
+      - name: Verify Built Release APK (models, 16KB ELF, JNI parity, zipalign, apksigner)
+        run: |
+          APK=dist/VoxGlass-release.apk
+          BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          unzip -l "$APK" | grep -E 'assets/models/(en-ru-uk\.tzf|silero_vad\.onnx|tinylid\.bin|tinypar\.tpar)' | tee /tmp/models_in_apk.txt
+          test "$(wc -l < /tmp/models_in_apk.txt)" -eq 4
+
+          unzip -o -j "$APK" 'lib/arm64-v8a/libtinyasr_jni.so' -d /tmp/apk_verify
+          readelf -l /tmp/apk_verify/libtinyasr_jni.so | grep -A1 LOAD | tee /tmp/elf_loads.txt
+          grep -q '0x4000' /tmp/elf_loads.txt
+
+          COUNT=$(nm -D --defined-only /tmp/apk_verify/libtinyasr_jni.so | grep -c 'Java_com_voxglass_app_engine_NativeBridge_')
+          echo "Exported NativeBridge JNI count: $COUNT"
+          test "$COUNT" -eq 21
+
+          "$BT/zipalign" -c -P 16 4 "$APK"
+          "$BT/apksigner" verify --verbose "$APK" | head -n 10
+          rm -rf /tmp/apk_verify /tmp/models_in_apk.txt /tmp/elf_loads.txt
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

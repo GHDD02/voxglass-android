@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voxglass.app.data.ContextProfile
 import com.voxglass.app.ui.theme.LocalGlassPalette
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -65,14 +69,37 @@ fun HotwordsSheet(
     val palette = LocalGlassPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
-    var titleDraft by remember(profile.title) { mutableStateOf(profile.title) }
-    var descDraft by remember(profile.description) { mutableStateOf(profile.description) }
+    var titleDraft by remember { mutableStateOf(profile.title) }
+    var descDraft by remember { mutableStateOf(profile.description) }
     var wordInput by remember { mutableStateOf("") }
     var replaceFrom by remember { mutableStateOf("") }
     var replaceTo by remember { mutableStateOf("") }
 
+    LaunchedEffect(titleDraft) {
+        delay(350L)
+        if (titleDraft.trim() != profile.title) {
+            onUpdateTitle(titleDraft)
+        }
+    }
+    LaunchedEffect(descDraft) {
+        delay(350L)
+        if (descDraft.trim() != profile.description) {
+            onUpdateDescription(descDraft)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onUpdateTitle(titleDraft)
+            onUpdateDescription(descDraft)
+        }
+    }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            onUpdateTitle(titleDraft)
+            onUpdateDescription(descDraft)
+            onDismiss()
+        },
         sheetState = sheetState,
         containerColor = palette.sheetBg,
         contentColor = palette.ink
@@ -126,10 +153,7 @@ fun HotwordsSheet(
                 Text("Тема / Фильм / Встреча", color = palette.inkSoft, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 GlassInputBox(
                     value = titleDraft,
-                    onValueChange = {
-                        titleDraft = it
-                        onUpdateTitle(it)
-                    },
+                    onValueChange = { titleDraft = it },
                     placeholder = "Например: Интерстеллар, встреча по Kotlin API",
                     singleLine = true
                 )
@@ -137,10 +161,7 @@ fun HotwordsSheet(
                 Text("Имена персонажей и заметки", color = palette.inkSoft, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 GlassInputBox(
                     value = descDraft,
-                    onValueChange = {
-                        descDraft = it
-                        onUpdateDescription(it)
-                    },
+                    onValueChange = { descDraft = it },
                     placeholder = "Например: Купер, Гаргантюа, Kubernetes, gRPC",
                     singleLine = false,
                     minHeightDp = 64
@@ -381,7 +402,7 @@ private fun GlassInputBox(
             .fillMaxWidth()
             .then(
                 if (singleLine) Modifier.height(minHeightDp.dp)
-                else Modifier.padding(vertical = 2.dp)
+                else Modifier.heightIn(min = minHeightDp.dp)
             )
             .clip(RoundedCornerShape(14.dp))
             .background(palette.glassInset)

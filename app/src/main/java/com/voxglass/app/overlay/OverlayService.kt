@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,10 +60,24 @@ class OverlayService : Service() {
     private var trashHovering = mutableStateOf(false)
 
     private val bubbleExpanded = mutableStateOf(false)
+    private val bubbleSnappedRight = mutableStateOf(true)
     private var screenWidthPx = 1080
     private var screenHeightPx = 1920
     private var lastTouchLocked = false
+    private var subtitlesHasVisibleContent = false
+    private var isDraggingBubble = false
     private var observersStarted = false
+
+    private val bubbleLayoutListener = View.OnLayoutChangeListener { v, _, _, right, _, oldLeft, _, oldRight, _ ->
+        val newW = v.width
+        val oldW = oldRight - oldLeft
+        if (newW > 0 && newW != oldW && !isDraggingBubble) {
+            repositionBubbleAfterResize(newW)
+        }
+        // Keep reference unused warning clean
+        @Suppress("UNUSED_EXPRESSION")
+        right
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -112,7 +127,7 @@ class OverlayService : Service() {
                     updateSubtitleWrapping()
                     if (settings.subtitleTouchLocked != lastTouchLocked) {
                         lastTouchLocked = settings.subtitleTouchLocked
-                        applySubtitlesTouchLock(settings.subtitleTouchLocked)
+                        updateSubtitlesTouchability()
                     }
                 }
             }
@@ -166,6 +181,7 @@ class OverlayService : Service() {
     private fun ensureBubbleWindow() {
         if (bubbleView != null) return
 
+        val margin = dpToPx(10)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -175,13 +191,15 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenWidthPx - dpToPx(72)).coerceAtLeast(dpToPx(12))
+            x = (screenWidthPx - dpToPx(64) - margin).coerceAtLeast(margin)
             y = (screenHeightPx * 0.22f).roundToInt()
         }
         bubbleParams = params
+        bubbleSnappedRight.value = true
 
         val owner = OverlayLifecycleOwner()
         val view = ComposeView(this).apply {
+            addOnLayoutChangeListener(bubbleLayoutListener)
             setContent {
                 val st by app.liveSessionController.state.collectAsState()
                 val settings by app.appSettingsStore.settings.collectAsState()
@@ -189,13 +207,20 @@ class OverlayService : Service() {
                     state = st,
                     settings = settings,
                     expanded = bubbleExpanded.value,
+                    snappedRight = bubbleSnappedRight.value,
                     onToggleExpanded = {
                         bubbleExpanded.value = !bubbleExpanded.value
                         clampBubbleToBounds()
                     },
-                    onDragStart = { showTrashZone() },
+                    onDragStart = {
+                        isDraggingBubble = true
+                        showTrashZone()
+                    },
                     onDragDelta = { dx, dy -> moveBubbleBy(dx, dy) },
-                    onDragEnd = { finishBubbleDrag() },
+                    onDragEnd = {
+                        isDraggingBubble = false
+                        finishBubbleDrag()
+                    },
                     onSelectSource = { src -> app.liveSessionController.selectSource(src) },
                     onStartOrStop = { handleOverlayStartOrStop() },
                     onTogglePause = { app.liveSessionController.togglePauseRecording(this@OverlayService) },
@@ -208,7 +233,12 @@ class OverlayService : Service() {
                         app.appSettingsStore.update { it.copy(subtitleTouchLocked = false) }
                     },
                     onOpenApp = { openMainApp() },
-                    onCloseOverlay = { stopOverlayAndSelf() }
+                    onCloseOverlay = {
+                        if (app.liveSessionController.isLiveRecording) {
+                            app.liveSessionController.finishRecording(this@OverlayService)
+                        }
+                        stopOverlayAndSelf()
+                    }
                 )
             }
         }
@@ -218,8 +248,19 @@ class OverlayService : Service() {
             bubbleView = view
             bubbleLifecycle = owner
         }.onFailure {
+            view.removeOnLayoutChangeListener(bubbleLayoutListener)
             owner.destroy()
         }
+    }
+
+    private fun repositionBubbleAfterResize(newWidthPx: Int) {
+        val view = bubbleView ?: return
+        val params = bubbleParams ?: return
+        val margin = dpToPx(10)
+        val maxX = (screenWidthPx - newWidthPx - margin).coerceAtLeast(margin)
+        params.x = if (bubbleSnappedRight.value) maxX else margin
+        params.y = params.y.coerceIn(dpToPx(24), (screenHeightPx - dpToPx(96)).coerceAtLeast(dpToPx(24)))
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun handleOverlayStartOrStop() {
@@ -249,11 +290,12 @@ class OverlayService : Service() {
     private fun moveBubbleBy(dx: Float, dy: Float) {
         val view = bubbleView ?: return
         val params = bubbleParams ?: return
-        params.x = (params.x + dx.roundToInt()).coerceIn(0, (screenWidthPx - dpToPx(56)).coerceAtLeast(0))
+        val w = view.width.takeIf { it > 0 } ?: dpToPx(56)
+        params.x = (params.x + dx.roundToInt()).coerceIn(0, (screenWidthPx - w).coerceAtLeast(0))
         params.y = (params.y + dy.roundToInt()).coerceIn(dpToPx(24), (screenHeightPx - dpToPx(64)).coerceAtLeast(dpToPx(24)))
         runCatching { windowManager.updateViewLayout(view, params) }
 
-        val bubbleCenterX = params.x + dpToPx(28)
+        val bubbleCenterX = params.x + w / 2
         val bubbleCenterY = params.y + dpToPx(28)
         val trashCenterX = screenWidthPx / 2
         val trashCenterY = screenHeightPx - dpToPx(72)
@@ -267,6 +309,9 @@ class OverlayService : Service() {
         val shouldClose = trashHovering.value
         hideTrashZone()
         if (shouldClose) {
+            if (app.liveSessionController.isLiveRecording) {
+                app.liveSessionController.finishRecording(this)
+            }
             stopOverlayAndSelf()
             return
         }
@@ -274,10 +319,12 @@ class OverlayService : Service() {
         val params = bubbleParams ?: return
         val margin = dpToPx(10)
         val bubbleW = view.width.takeIf { it > 0 } ?: dpToPx(60)
-        params.x = if (params.x + bubbleW / 2 < screenWidthPx / 2) {
-            margin
-        } else {
+        val snapRight = (params.x + bubbleW / 2) >= (screenWidthPx / 2)
+        bubbleSnappedRight.value = snapRight
+        params.x = if (snapRight) {
             (screenWidthPx - bubbleW - margin).coerceAtLeast(margin)
+        } else {
+            margin
         }
         runCatching { windowManager.updateViewLayout(view, params) }
     }
@@ -287,7 +334,8 @@ class OverlayService : Service() {
         val params = bubbleParams ?: return
         val margin = dpToPx(10)
         val w = view.width.takeIf { it > 0 } ?: dpToPx(64)
-        params.x = params.x.coerceIn(margin, (screenWidthPx - w - margin).coerceAtLeast(margin))
+        val maxX = (screenWidthPx - w - margin).coerceAtLeast(margin)
+        params.x = if (bubbleSnappedRight.value) maxX else margin
         params.y = params.y.coerceIn(dpToPx(24), (screenHeightPx - dpToPx(96)).coerceAtLeast(dpToPx(24)))
         runCatching { windowManager.updateViewLayout(view, params) }
     }
@@ -296,15 +344,15 @@ class OverlayService : Service() {
         if (subtitlesView != null) return
         val locked = app.appSettingsStore.settings.value.subtitleTouchLocked
         lastTouchLocked = locked
+        subtitlesHasVisibleContent = false
 
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        if (locked) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
 
+        // WRAP_CONTENT ensures transparent left/right edges never steal taps from video players underneath!
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             flags,
@@ -323,6 +371,12 @@ class OverlayService : Service() {
                 SubtitlesOverlayContent(
                     state = st,
                     settings = settings,
+                    onHasVisibleContentChanged = { visible ->
+                        if (subtitlesHasVisibleContent != visible) {
+                            subtitlesHasVisibleContent = visible
+                            updateSubtitlesTouchability()
+                        }
+                    },
                     onVerticalDrag = { dy -> moveSubtitlesBy(dy) },
                     onCycleLang = { app.liveSessionController.cycleLangMode() },
                     onCycleFontSize = {
@@ -387,7 +441,6 @@ class OverlayService : Service() {
     private fun moveSubtitlesBy(dy: Float) {
         val view = subtitlesView ?: return
         val params = subtitlesParams ?: return
-        // With Gravity.BOTTOM, increasing y moves the subtitles UP
         val maxY = (screenHeightPx - dpToPx(140)).coerceAtLeast(dpToPx(48))
         params.y = (params.y - dy.roundToInt()).coerceIn(dpToPx(16), maxY)
         runCatching { windowManager.updateViewLayout(view, params) }
@@ -401,15 +454,19 @@ class OverlayService : Service() {
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
-    private fun applySubtitlesTouchLock(locked: Boolean) {
+    private fun updateSubtitlesTouchability() {
         val view = subtitlesView ?: return
         val params = subtitlesParams ?: return
-        params.flags = if (locked) {
+        val passThrough = lastTouchLocked || !subtitlesHasVisibleContent
+        val nextFlags = if (passThrough) {
             params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         } else {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
-        runCatching { windowManager.updateViewLayout(view, params) }
+        if (nextFlags != params.flags) {
+            params.flags = nextFlags
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
     }
 
     private fun removeSubtitlesWindow() {
@@ -418,6 +475,7 @@ class OverlayService : Service() {
         subtitlesLifecycle?.destroy()
         subtitlesLifecycle = null
         subtitlesParams = null
+        subtitlesHasVisibleContent = false
     }
 
     private fun showTrashZone() {
@@ -462,7 +520,10 @@ class OverlayService : Service() {
     private fun removeAllWindows() {
         hideTrashZone()
         removeSubtitlesWindow()
-        bubbleView?.let { runCatching { windowManager.removeView(it) } }
+        bubbleView?.let {
+            it.removeOnLayoutChangeListener(bubbleLayoutListener)
+            runCatching { windowManager.removeView(it) }
+        }
         bubbleView = null
         bubbleLifecycle?.destroy()
         bubbleLifecycle = null
@@ -536,7 +597,11 @@ class OverlayService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, OverlayService::class.java).apply { action = ACTION_STOP })
+            runCatching {
+                context.startService(Intent(context, OverlayService::class.java).apply { action = ACTION_STOP })
+            }.onFailure {
+                runCatching { context.stopService(Intent(context, OverlayService::class.java)) }
+            }
         }
     }
 }

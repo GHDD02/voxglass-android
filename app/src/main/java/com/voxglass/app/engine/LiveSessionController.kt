@@ -2,6 +2,7 @@ package com.voxglass.app.engine
 
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.VisibleForTesting
 import com.voxglass.app.data.AppSettingsStore
 import com.voxglass.app.data.Bookmark
 import com.voxglass.app.data.HotwordsStore
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,16 +80,20 @@ class LiveSessionController(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    val isLiveRecording: Boolean
+        get() = _state.value.isRecording
+
     private var liveWasRunning = false
     private var discardingLive = false
     private var rejectedLive = false
     private var pendingWavPath: String? = null
     private var liveSessionStartedAt: Long = 0L
+    private var sessionTimeOffsetSec: Float = 0f
     private var archivedSessionWords: List<TranscriptWord> = emptyList()
     private var currentSessionWords: List<TranscriptWord> = emptyList()
 
     @Volatile
-    private var subtitleCharsPerLine: Int = 33
+    private var subtitleCharsPerLine: Int = 29
 
     init {
         scope.launch {
@@ -187,8 +193,13 @@ class LiveSessionController(
     }
 
     fun updateSubtitleMaxChars(chars: Int) {
-        subtitleCharsPerLine = chars.coerceIn(18, 72)
+        subtitleCharsPerLine = chars.coerceIn(18, 60)
         rebuildSubtitles(updateTimestamp = false)
+    }
+
+    @VisibleForTesting
+    internal fun applyTestPreviewState(transform: (LiveSessionState) -> LiveSessionState) {
+        _state.update { current -> transform(current) }
     }
 
     fun startMicRecording(context: Context = appContext) {
@@ -323,6 +334,7 @@ class LiveSessionController(
         rejectedLive = false
         liveSessionStartedAt = System.currentTimeMillis()
         pendingWavPath = null
+        sessionTimeOffsetSec = 0f
         archivedSessionWords = emptyList()
         currentSessionWords = emptyList()
         _state.update {
@@ -373,11 +385,13 @@ class LiveSessionController(
             liveWasRunning = false
             val shouldDiscard = discardingLive
             val wasRejected = rejectedLive
+            val wavToFinish = status.wavPath ?: pendingWavPath
             discardingLive = false
             rejectedLive = false
             when {
                 wasRejected -> {
                     engine.abortLiveSession()
+                    deleteQuietly(wavToFinish)
                     _state.update {
                         it.copy(
                             isRecording = false,
@@ -390,10 +404,11 @@ class LiveSessionController(
                 }
                 shouldDiscard -> {
                     engine.abortLiveSession()
+                    deleteQuietly(wavToFinish)
                     clearLiveState()
                 }
                 else -> {
-                    finalizeLiveSession(status.wavPath ?: pendingWavPath, status.elapsedSec)
+                    finalizeLiveSession(wavToFinish, status.elapsedSec)
                 }
             }
         }
@@ -433,6 +448,7 @@ class LiveSessionController(
 
         val st = _state.value
         if (st.rejection != null || cleanedWords.isEmpty()) {
+            deleteQuietly(wavPath)
             return
         }
 
@@ -455,9 +471,15 @@ class LiveSessionController(
         _messages.tryEmit("Сохранено в историю (${record.wordCount} сл.)")
     }
 
+    private fun deleteQuietly(path: String?) {
+        if (path.isNullOrBlank()) return
+        runCatching { File(path).delete() }
+    }
+
     private fun clearLiveState() {
         archivedSessionWords = emptyList()
         currentSessionWords = emptyList()
+        sessionTimeOffsetSec = 0f
         _state.update {
             it.copy(
                 isRecording = false,
@@ -474,6 +496,14 @@ class LiveSessionController(
                 subtitleLines = emptyList(),
                 subtitleLastActivityMs = 0L
             )
+        }
+    }
+
+    private fun shiftWords(words: List<TranscriptWord>, offsetSec: Float): List<TranscriptWord> {
+        if (offsetSec <= 0.001f || words.isEmpty()) return words
+        return words.map { w ->
+            if (w.text == "\n" || w.text == "\n\n") w
+            else w.copy(start = w.start + offsetSec, end = w.end + offsetSec)
         }
     }
 
@@ -496,42 +526,56 @@ class LiveSessionController(
                 LiveAsrUpdate.SessionRolled -> {
                     archivedSessionWords = archivedSessionWords + currentSessionWords
                     currentSessionWords = emptyList()
+                    sessionTimeOffsetSec = maxOf(
+                        _state.value.elapsedSec,
+                        archivedSessionWords.lastOrNull()?.end ?: 0f
+                    )
                 }
 
                 is LiveAsrUpdate.Events -> {
+                    val rollOffset = sessionTimeOffsetSec
                     _state.update { st ->
                         var sessionWords = currentSessionWords
                         var open = st.openPartial
                         var tail = st.tailPartial
+                        var wordsChanged = false
                         for (ev in u.events) {
                             when (ev) {
                                 is AsrEvent.Commit -> {
-                                    sessionWords = sessionWords + ev.words
+                                    sessionWords = sessionWords + shiftWords(ev.words, rollOffset)
+                                    wordsChanged = true
                                 }
                                 is AsrEvent.Replace -> {
-                                    sessionWords = ev.words
+                                    sessionWords = shiftWords(ev.words, rollOffset)
+                                    wordsChanged = true
                                 }
                                 is AsrEvent.Partial -> {
-                                    open = ev.open
-                                    tail = ev.tail
+                                    open = shiftWords(ev.open, rollOffset)
+                                    tail = shiftWords(ev.tail, rollOffset)
                                 }
                                 is AsrEvent.Eou -> Unit
                             }
                         }
-                        currentSessionWords = sessionWords
-                        val combined = TextPostProcessor.processWords(archivedSessionWords + sessionWords, rules)
                         contentChanged = true
-                        st.copy(
-                            words = combined,
-                            openPartial = open,
-                            tailPartial = tail
-                        )
+                        if (wordsChanged) {
+                            currentSessionWords = sessionWords
+                            val combined = TextPostProcessor.processWords(archivedSessionWords + sessionWords, rules)
+                            st.copy(
+                                words = combined,
+                                openPartial = open,
+                                tailPartial = tail
+                            )
+                        } else {
+                            // Preserve exact `words` list instance on partial-only updates to avoid O(N) churn & recomposition
+                            st.copy(openPartial = open, tailPartial = tail)
+                        }
                     }
                 }
 
                 is LiveAsrUpdate.UnsupportedLanguage -> {
                     archivedSessionWords = emptyList()
                     currentSessionWords = emptyList()
+                    sessionTimeOffsetSec = 0f
                     _state.update {
                         it.copy(
                             isDetectingLang = false,

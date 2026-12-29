@@ -206,6 +206,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun editLiveWord(wordIndex: Int, newText: String) = liveController.editLiveWord(wordIndex, newText)
 
     fun handleIncomingFile(uri: Uri) {
+        if (liveController.isLiveRecording) {
+            _messages.tryEmit(UiSnackbarMessage("Остановите текущую запись перед обработкой файла"))
+            return
+        }
         selectTab(AppTab.FILES)
         if (!_uiState.value.engineReady) {
             _messages.tryEmit(UiSnackbarMessage("Модели ещё загружаются — попробуйте через пару секунд"))
@@ -216,6 +220,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val recId = UUID.randomUUID().toString()
         val createdAt = System.currentTimeMillis()
         val accumulatedWords = mutableListOf<TranscriptWord>()
+        val previewWords = mutableListOf<TranscriptWord>()
         var confirmedLang = ""
         val activeSettings = settingsStore.settings.value
         val activeProfile = hotwordsStore.profile.value
@@ -267,16 +272,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     is FileAsrUpdate.WordsChunk -> {
                         accumulatedWords.addAll(update.words)
-                        val processed = TextPostProcessor.processWords(
-                            accumulatedWords.toList(),
+                        val chunkProcessed = TextPostProcessor.processWords(
+                            update.words,
                             hotwordsStore.profile.value.autoReplaces
                         )
+                        previewWords.addAll(chunkProcessed)
+                        val snapshot = previewWords.toList()
                         _uiState.update { st ->
                             st.copy(
                                 fileProgress = update.progress,
                                 activeFileRecord = st.activeFileRecord?.copy(
-                                    words = processed,
-                                    durationSec = maxOf(st.activeFileRecord.durationSec, processed.lastOrNull()?.end ?: 0f)
+                                    words = snapshot,
+                                    durationSec = maxOf(st.activeFileRecord.durationSec, snapshot.lastOrNull()?.end ?: 0f)
                                 )
                             )
                         }

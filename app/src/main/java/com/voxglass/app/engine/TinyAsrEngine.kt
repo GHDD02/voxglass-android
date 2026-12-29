@@ -34,7 +34,7 @@ sealed interface FileAsrUpdate {
  * Owns the native TinyASR + TinyLID handles on a single dedicated thread pinned to big CPU cores.
  * Enforces strict Russian/English-only language gating before launching ASR.
  * Supports configurable beam width (4/8), 3-tier context biasing, live RU/EN switching,
- * and cinema soundtrack pause tolerance.
+ * accurate pre-buffer/intro timestamp offsets, and cinema soundtrack pause tolerance.
  */
 class TinyAsrEngine {
     private val dispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { r ->
@@ -57,6 +57,7 @@ class TinyAsrEngine {
     private var liveContext: ContextProfile = ContextProfile()
     private var liveBeam: Int = 4
     private var liveCinemaMode: Boolean = true
+    private var liveWordTimeOffsetSec: Float = 0f
     private val preBuffer = FloatAccumulator(maxSamples = 16_000 * 30)
     private var samplesSinceLastCheck: Int = 0
 
@@ -100,6 +101,7 @@ class TinyAsrEngine {
         liveContext = profile
         liveBeam = beam.coerceIn(1, 12)
         liveCinemaMode = cinemaMode
+        liveWordTimeOffsetSec = 0f
         preBuffer.clear()
         samplesSinceLastCheck = 0
     }
@@ -126,7 +128,7 @@ class TinyAsrEngine {
                 val s = liveSessionHandle
                 if (s == 0L) return@withContext emptyList()
                 val raw = NativeBridge.nativeSessionPush(s, chunk, 0, chunk.size)
-                val events = runCatching { AsrJsonParser.parseEvents(raw) }.getOrDefault(emptyList())
+                val events = parseAndOffsetEvents(raw, liveWordTimeOffsetSec)
                 if (events.isEmpty()) emptyList() else listOf(LiveAsrUpdate.Events(events))
             }
         }
@@ -150,6 +152,7 @@ class TinyAsrEngine {
             LiveGateState.REJECTED, LiveGateState.BUFFERING_FOR_LID -> {
                 liveState = LiveGateState.BUFFERING_FOR_LID
                 liveLang = ""
+                liveWordTimeOffsetSec = 0f
                 preBuffer.clear()
                 samplesSinceLastCheck = 0
                 emptyList()
@@ -163,7 +166,7 @@ class TinyAsrEngine {
                 val old = liveSessionHandle
                 if (old != 0L) {
                     val rawFinish = NativeBridge.nativeSessionFinish(old)
-                    val finalEvents = runCatching { AsrJsonParser.parseEvents(rawFinish) }.getOrDefault(emptyList())
+                    val finalEvents = parseAndOffsetEvents(rawFinish, liveWordTimeOffsetSec)
                     if (finalEvents.isNotEmpty()) {
                         out.add(LiveAsrUpdate.Events(finalEvents))
                     }
@@ -176,11 +179,14 @@ class TinyAsrEngine {
                 if (next == 0L) {
                     liveState = LiveGateState.BUFFERING_FOR_LID
                     liveLang = ""
+                    liveWordTimeOffsetSec = 0f
                     out.add(LiveAsrUpdate.Error("Не удалось переключить язык сессии"))
                     return@withContext out
                 }
                 liveSessionHandle = next
                 liveLang = targetLang
+                // Reset internal offset; LiveSessionController applies cumulative sessionTimeOffsetSec on roll.
+                liveWordTimeOffsetSec = 0f
                 if (liveContext.hasContextBias()) {
                     applySessionContext(next, liveContext, liveBeam)
                 }
@@ -200,7 +206,7 @@ class TinyAsrEngine {
                     out.addAll(gateUpdates)
                     if (liveState == LiveGateState.STREAMING && liveSessionHandle != 0L) {
                         val rawFinish = NativeBridge.nativeSessionFinish(liveSessionHandle)
-                        val events = runCatching { AsrJsonParser.parseEvents(rawFinish) }.getOrDefault(emptyList())
+                        val events = parseAndOffsetEvents(rawFinish, liveWordTimeOffsetSec)
                         if (events.isNotEmpty()) out.add(LiveAsrUpdate.Events(events))
                     }
                 } else {
@@ -211,7 +217,7 @@ class TinyAsrEngine {
             LiveGateState.STREAMING -> {
                 if (liveSessionHandle != 0L) {
                     val rawFinish = NativeBridge.nativeSessionFinish(liveSessionHandle)
-                    val events = runCatching { AsrJsonParser.parseEvents(rawFinish) }.getOrDefault(emptyList())
+                    val events = parseAndOffsetEvents(rawFinish, liveWordTimeOffsetSec)
                     if (events.isNotEmpty()) out.add(LiveAsrUpdate.Events(events))
                 }
             }
@@ -224,6 +230,30 @@ class TinyAsrEngine {
 
     suspend fun abortLiveSession() = withContext(dispatcher) {
         releaseLiveSessionLocked()
+    }
+
+    private fun parseAndOffsetEvents(rawJson: String, offsetSec: Float): List<AsrEvent> {
+        val events = runCatching { AsrJsonParser.parseEvents(rawJson) }.getOrDefault(emptyList())
+        if (offsetSec <= 0.001f || events.isEmpty()) return events
+        return events.map { ev ->
+            when (ev) {
+                is AsrEvent.Commit -> AsrEvent.Commit(offsetWords(ev.words, offsetSec))
+                is AsrEvent.Replace -> AsrEvent.Replace(offsetWords(ev.words, offsetSec))
+                is AsrEvent.Partial -> AsrEvent.Partial(
+                    open = offsetWords(ev.open, offsetSec),
+                    tail = offsetWords(ev.tail, offsetSec)
+                )
+                is AsrEvent.Eou -> ev.copy(at = ev.at + offsetSec)
+            }
+        }
+    }
+
+    private fun offsetWords(words: List<TranscriptWord>, offsetSec: Float): List<TranscriptWord> {
+        if (offsetSec <= 0.001f || words.isEmpty()) return words
+        return words.map { w ->
+            if (w.text == "\n" || w.text == "\n\n") w
+            else w.copy(start = w.start + offsetSec, end = w.end + offsetSec)
+        }
     }
 
     private fun applySessionContext(sessionHandle: Long, profile: ContextProfile, beam: Int) {
@@ -306,6 +336,7 @@ class TinyAsrEngine {
                 liveSessionHandle = s
                 liveLang = chosenLang
                 liveState = LiveGateState.STREAMING
+                liveWordTimeOffsetSec = preBuffer.totalDroppedSamples / 16_000f
                 if (liveContext.hasContextBias()) {
                     applySessionContext(s, liveContext, liveBeam)
                 }
@@ -318,7 +349,7 @@ class TinyAsrEngine {
                 val replayBuf = normalizeQuietBuffer(buf)
                 val replayRaw = NativeBridge.nativeSessionPush(s, replayBuf, 0, replayBuf.size)
                 preBuffer.clear()
-                val events = runCatching { AsrJsonParser.parseEvents(replayRaw) }.getOrDefault(emptyList())
+                val events = parseAndOffsetEvents(replayRaw, liveWordTimeOffsetSec)
                 if (events.isNotEmpty()) {
                     updates.add(LiveAsrUpdate.Events(events))
                 }
@@ -345,6 +376,7 @@ class TinyAsrEngine {
         }
         preBuffer.clear()
         samplesSinceLastCheck = 0
+        liveWordTimeOffsetSec = 0f
         liveState = LiveGateState.IDLE
         liveLang = ""
     }
@@ -370,6 +402,8 @@ class TinyAsrEngine {
         var fileHandle = 0L
         var dspHandle = 0L
         var chosenLang = ""
+        var fileTimeOffsetSec = 0f
+        var totalSamplesScanned = 0L
         var rejected = false
 
         try {
@@ -398,16 +432,29 @@ class TinyAsrEngine {
                 }
 
                 waveformBins.add(chunk)
+                totalSamplesScanned += chunk.size
                 if (rejected) return@decodeTo16kMono
 
                 if (fileHandle == 0L) {
                     lidBuffer.append(chunk)
+                    val maxScanSamples = 16_000L * 300L // scan up to 5 min of intro music/silence
                     if (lidBuffer.size >= 16_000 * 30) {
-                        val decision = detectFileLanguageOnEngine(lidBuffer.snapshot(), mode)
+                        val decision = detectFileLanguageOnEngine(lidBuffer.snapshot(), mode, isFinal = false)
                         when (decision.status) {
                             GateStatus.NO_SPEECH, GateStatus.NEED_MORE_SPEECH -> {
-                                rejected = true
-                                onUpdate(FileAsrUpdate.NoSpeech)
+                                if (totalSamplesScanned >= maxScanSamples) {
+                                    rejected = true
+                                    onUpdate(FileAsrUpdate.NoSpeech)
+                                } else {
+                                    // Keep last 10s so speech beginning across boundary is never cut off
+                                    lidBuffer.keepTail(16_000 * 10)
+                                    onUpdate(
+                                        FileAsrUpdate.Progress(
+                                            (decodeProgress * 0.2f).coerceIn(0.02f, 0.18f),
+                                            "Поиск речи во вступлении…"
+                                        )
+                                    )
+                                }
                                 return@decodeTo16kMono
                             }
 
@@ -425,11 +472,12 @@ class TinyAsrEngine {
 
                             GateStatus.OK -> {
                                 chosenLang = decision.lang.ifEmpty { "ru" }
+                                fileTimeOffsetSec = lidBuffer.totalDroppedSamples / 16_000f
                                 onUpdate(FileAsrUpdate.LanguageConfirmed(chosenLang))
                                 onUpdate(FileAsrUpdate.Progress(0.10f, "Распознавание (${chosenLang.uppercase()})..."))
                                 val initial = lidBuffer.snapshot()
                                 lidBuffer.clear()
-                                fileHandle = startFileAndPush(chosenLang, profile, clampedBeam, initial) { words ->
+                                fileHandle = startFileAndPush(chosenLang, profile, clampedBeam, initial, fileTimeOffsetSec) { words ->
                                     onUpdate(FileAsrUpdate.WordsChunk(words, decodeProgress.coerceIn(0.1f, 0.96f)))
                                 }
                             }
@@ -438,7 +486,7 @@ class TinyAsrEngine {
                         onUpdate(FileAsrUpdate.Progress((decodeProgress * 0.2f).coerceIn(0.02f, 0.18f), "Анализ языка..."))
                     }
                 } else {
-                    val wordsList = pushFileChunkAndDrain(fileHandle, chunk)
+                    val wordsList = pushFileChunkAndDrain(fileHandle, chunk, fileTimeOffsetSec)
                     val p = (0.12f + decodeProgress * 0.82f).coerceIn(0.12f, 0.95f)
                     if (wordsList.isNotEmpty()) {
                         onUpdate(FileAsrUpdate.WordsChunk(wordsList, p))
@@ -455,7 +503,7 @@ class TinyAsrEngine {
                     onUpdate(FileAsrUpdate.NoSpeech)
                     return
                 }
-                val decision = detectFileLanguageOnEngine(lidBuffer.snapshot(), mode)
+                val decision = detectFileLanguageOnEngine(lidBuffer.snapshot(), mode, isFinal = true)
                 when (decision.status) {
                     GateStatus.NO_SPEECH, GateStatus.NEED_MORE_SPEECH -> {
                         onUpdate(FileAsrUpdate.NoSpeech)
@@ -475,11 +523,12 @@ class TinyAsrEngine {
 
                     GateStatus.OK -> {
                         chosenLang = decision.lang.ifEmpty { "ru" }
+                        fileTimeOffsetSec = lidBuffer.totalDroppedSamples / 16_000f
                         onUpdate(FileAsrUpdate.LanguageConfirmed(chosenLang))
                         onUpdate(FileAsrUpdate.Progress(0.35f, "Распознавание (${chosenLang.uppercase()})..."))
                         val initial = lidBuffer.snapshot()
                         lidBuffer.clear()
-                        fileHandle = startFileAndPush(chosenLang, profile, clampedBeam, initial) { words ->
+                        fileHandle = startFileAndPush(chosenLang, profile, clampedBeam, initial, fileTimeOffsetSec) { words ->
                             onUpdate(FileAsrUpdate.WordsChunk(words, 0.72f))
                         }
                     }
@@ -492,7 +541,7 @@ class TinyAsrEngine {
             }
 
             onUpdate(FileAsrUpdate.Progress(0.95f, "Финальная расстановка абзацев..."))
-            val tailWords = finishFileAndDrain(fileHandle)
+            val tailWords = finishFileAndDrain(fileHandle, fileTimeOffsetSec)
             if (tailWords.isNotEmpty()) {
                 onUpdate(FileAsrUpdate.WordsChunk(tailWords, 0.99f))
             }
@@ -527,15 +576,16 @@ class TinyAsrEngine {
 
     private suspend fun detectFileLanguageOnEngine(
         samples: FloatArray,
-        mode: LanguageMode
+        mode: LanguageMode,
+        isFinal: Boolean
     ): LanguageDetectionResult = withContext(dispatcher) {
         val raw = NativeBridge.nativeDetectLanguage(
             handle = modelHandle,
             pcm = samples,
             offset = 0,
             length = samples.size,
-            exact = true,
-            isFinal = true,
+            exact = isFinal,
+            isFinal = isFinal,
             mode = mode.code
         )
         AsrJsonParser.parseGate(raw)
@@ -546,6 +596,7 @@ class TinyAsrEngine {
         profile: ContextProfile,
         beam: Int,
         initialPcm: FloatArray,
+        offsetSec: Float,
         onWords: suspend (List<TranscriptWord>) -> Unit
     ): Long {
         val (handle, words) = withContext(dispatcher) {
@@ -558,7 +609,7 @@ class TinyAsrEngine {
             val collected = mutableListOf<TranscriptWord>()
             while (true) {
                 val next = NativeBridge.nativeFileNext(h) ?: break
-                collected.addAll(AsrJsonParser.parseWords(next))
+                collected.addAll(offsetWords(AsrJsonParser.parseWords(next), offsetSec))
             }
             h to collected
         }
@@ -570,23 +621,24 @@ class TinyAsrEngine {
 
     private suspend fun pushFileChunkAndDrain(
         handle: Long,
-        pcm: FloatArray
+        pcm: FloatArray,
+        offsetSec: Float
     ): List<TranscriptWord> = withContext(dispatcher) {
         NativeBridge.nativeFilePush(handle, pcm, 0, pcm.size)
         val collected = mutableListOf<TranscriptWord>()
         while (true) {
             val next = NativeBridge.nativeFileNext(handle) ?: break
-            collected.addAll(AsrJsonParser.parseWords(next))
+            collected.addAll(offsetWords(AsrJsonParser.parseWords(next), offsetSec))
         }
         collected
     }
 
-    private suspend fun finishFileAndDrain(handle: Long): List<TranscriptWord> = withContext(dispatcher) {
+    private suspend fun finishFileAndDrain(handle: Long, offsetSec: Float): List<TranscriptWord> = withContext(dispatcher) {
         NativeBridge.nativeFileFinish(handle)
         val collected = mutableListOf<TranscriptWord>()
         while (true) {
             val next = NativeBridge.nativeFileNext(handle) ?: break
-            collected.addAll(AsrJsonParser.parseWords(next))
+            collected.addAll(offsetWords(AsrJsonParser.parseWords(next), offsetSec))
         }
         collected
     }
@@ -604,9 +656,17 @@ private class FloatAccumulator(private val maxSamples: Int) {
     private var data = FloatArray(16_000 * 4)
     var size: Int = 0
         private set
+    var totalDroppedSamples: Long = 0L
+        private set
 
     fun append(chunk: FloatArray) {
         if (chunk.isEmpty()) return
+        if (chunk.size >= maxSamples) {
+            totalDroppedSamples += size + (chunk.size - maxSamples)
+            data = chunk.copyOfRange(chunk.size - maxSamples, chunk.size)
+            size = maxSamples
+            return
+        }
         if (size + chunk.size > maxSamples) {
             val overflow = size + chunk.size - maxSamples
             dropFirst(overflow)
@@ -628,18 +688,22 @@ private class FloatAccumulator(private val maxSamples: Int) {
     }
 
     private fun dropFirst(count: Int) {
+        if (count <= 0) return
         if (count >= size) {
+            totalDroppedSamples += size
             size = 0
             return
         }
         data.copyInto(data, destinationOffset = 0, startIndex = count, endIndex = size)
         size -= count
+        totalDroppedSamples += count
     }
 
     fun snapshot(): FloatArray = data.copyOf(size)
 
     fun clear() {
         size = 0
+        totalDroppedSamples = 0L
     }
 }
 
