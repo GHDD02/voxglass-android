@@ -61,6 +61,7 @@ class OverlayService : Service() {
 
     private val bubbleExpanded = mutableStateOf(false)
     private val bubbleSnappedRight = mutableStateOf(true)
+    private val screenWidthDpState = mutableStateOf(360)
     private var screenWidthPx = 1080
     private var screenHeightPx = 1920
     private var lastTouchLocked = false
@@ -169,6 +170,9 @@ class OverlayService : Service() {
             screenWidthPx = dm.widthPixels.coerceAtLeast(320)
             screenHeightPx = dm.heightPixels.coerceAtLeast(320)
         }
+        screenWidthDpState.value = (screenWidthPx / resources.displayMetrics.density)
+            .roundToInt()
+            .coerceAtLeast(260)
     }
 
     private fun updateSubtitleWrapping() {
@@ -385,6 +389,7 @@ class OverlayService : Service() {
                 SubtitlesOverlayContent(
                     state = st,
                     settings = settings,
+                    screenWidthDp = screenWidthDpState.value,
                     onHasVisibleContentChanged = { visible ->
                         if (subtitlesHasVisibleContent != visible) {
                             subtitlesHasVisibleContent = visible

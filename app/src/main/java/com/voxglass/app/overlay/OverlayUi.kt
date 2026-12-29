@@ -54,7 +54,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -375,6 +374,7 @@ fun BubbleOverlayContent(
 fun SubtitlesOverlayContent(
     state: LiveSessionState,
     settings: AppSettings,
+    screenWidthDp: Int = 360,
     onHasVisibleContentChanged: (Boolean) -> Unit = {},
     onRenderedVisibleChanged: (Boolean) -> Unit = {},
     onVerticalDrag: (dy: Float) -> Unit,
@@ -391,7 +391,7 @@ fun SubtitlesOverlayContent(
     if (state.subtitleLines.isNotEmpty()) {
         cachedLiveLines = state.subtitleLines
     }
-    val maxPillWidth = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(220).dp
+    val maxPillWidth = (screenWidthDp - 32).coerceAtLeast(220).dp
 
     LaunchedEffect(state.subtitleLastActivityMs, state.subtitleLines.isNotEmpty(), state.isRecording, state.isDetectingLang, state.rejection) {
         nowMs = System.currentTimeMillis()
@@ -597,7 +597,8 @@ fun SubtitlesOverlayContent(
                     pillColor = pillColor,
                     borderColor = borderColor,
                     isPureTransparent = isPureTransparent,
-                    shadow = shadow
+                    shadow = shadow,
+                    maxPillWidth = maxPillWidth
                 )
             }
 
@@ -612,7 +613,8 @@ fun SubtitlesOverlayContent(
                     pillColor = Color(0xCC240B14),
                     borderColor = OverlayCoral.copy(alpha = 0.5f),
                     isPureTransparent = false,
-                    shadow = shadow
+                    shadow = shadow,
+                    maxPillWidth = maxPillWidth
                 )
             }
 
@@ -623,7 +625,8 @@ fun SubtitlesOverlayContent(
                     pillColor = pillColor,
                     borderColor = borderColor,
                     isPureTransparent = isPureTransparent,
-                    shadow = shadow
+                    shadow = shadow,
+                    maxPillWidth = maxPillWidth
                 )
             }
         }
@@ -637,9 +640,9 @@ private fun SingleStatusPill(
     pillColor: Color,
     borderColor: Color,
     isPureTransparent: Boolean,
-    shadow: Shadow
+    shadow: Shadow,
+    maxPillWidth: androidx.compose.ui.unit.Dp
 ) {
-    val maxPillWidth = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(220).dp
     Box(
         modifier = Modifier
             .widthIn(max = maxPillWidth)
