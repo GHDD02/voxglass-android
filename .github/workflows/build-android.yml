@@ -1,0 +1,179 @@
+name: Build VoxGlass Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TINYASR_REPO: https://github.com/dkaraush/tinyasr.git
+  TINYASR_COMMIT: 8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0
+  ANDROID_API_LEVEL: "26"
+  CMAKE_VERSION: "3.22.1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout VoxGlass
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Ensure Android NDK & CMake 3.22.1
+        id: android_env
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "SDK_ROOT=$SDK_ROOT"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+          NDK_DIR=""
+          if [ -d "$SDK_ROOT/ndk" ]; then
+            NDK_DIR=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+            echo "Installing Android NDK 27.2.12479018..."
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+            NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
+          fi
+
+          if [ ! -d "$SDK_ROOT/cmake/${CMAKE_VERSION}" ]; then
+            echo "Installing CMake ${CMAKE_VERSION}..."
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "cmake;${CMAKE_VERSION}"
+          fi
+
+          if [ ! -d "$SDK_ROOT/platforms/android-35" ]; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ndk_bin=$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_OUTPUT"
+          echo "Selected NDK: $NDK_DIR"
+          ls -la "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+
+      - name: Restore cached tinyasr models and prebuilt lib
+        id: cache_tinyasr
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
+            app/src/main/cpp/tinyasr/include
+            app/src/main/assets/models
+          key: tinyasr-${{ env.TINYASR_COMMIT }}-arm64-api${{ env.ANDROID_API_LEVEL }}-v1
+
+      - name: Fetch pinned tinyasr & cross-compile libtinyasr.a (arm64-v8a)
+        if: steps.cache_tinyasr.outputs.cache-hit != 'true'
+        env:
+          NDK_BIN: ${{ steps.android_env.outputs.ndk_bin }}
+        run: |
+          SRC_DIR="$RUNNER_TEMP/tinyasr-src"
+          rm -rf "$SRC_DIR"
+          git clone --depth 1 --filter=blob:none --sparse "$TINYASR_REPO" "$SRC_DIR"
+          git -C "$SRC_DIR" fetch --depth 1 origin "$TINYASR_COMMIT"
+          git -C "$SRC_DIR" checkout --detach "$TINYASR_COMMIT"
+          git -C "$SRC_DIR" sparse-checkout init --no-cone
+          git -C "$SRC_DIR" sparse-checkout set \
+            /src/ \
+            /include/ \
+            /Cargo.toml \
+            /LICENSE \
+            /LICENSE-EXCEPTION.md \
+            /models/en-ru-uk.tzf.gz \
+            /models/silero_vad.onnx.gz \
+            /models/tinylid.bin.gz \
+            /models/tinypar.tpar.gz
+
+          mkdir -p app/src/main/cpp/tinyasr/prebuilt/arm64-v8a
+          mkdir -p app/src/main/cpp/tinyasr/include
+          mkdir -p app/src/main/assets/models
+
+          export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          export RUSTFLAGS="-C target-feature=+neon"
+
+          cargo build --manifest-path "$SRC_DIR/Cargo.toml" \
+            --release \
+            --features c-api \
+            --target aarch64-linux-android
+
+          cp "$SRC_DIR/target/aarch64-linux-android/release/libtinyasr.a" \
+             app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
+          cp "$SRC_DIR/include/tinyasr.h" "$SRC_DIR/include/tinylid.h" \
+             app/src/main/cpp/tinyasr/include/
+
+          cp "$SRC_DIR/models/en-ru-uk.tzf.gz" \
+             "$SRC_DIR/models/silero_vad.onnx.gz" \
+             "$SRC_DIR/models/tinylid.bin.gz" \
+             "$SRC_DIR/models/tinypar.tpar.gz" \
+             app/src/main/assets/models/
+
+          ls -lh app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
+          ls -lh app/src/main/assets/models/
+
+      - name: Verify prebuilt library and models exist
+        run: |
+          test -s app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
+          test -s app/src/main/cpp/tinyasr/include/tinyasr.h
+          test -s app/src/main/cpp/tinyasr/include/tinylid.h
+          test -s app/src/main/assets/models/en-ru-uk.tzf.gz
+          test -s app/src/main/assets/models/silero_vad.onnx.gz
+          test -s app/src/main/assets/models/tinylid.bin.gz
+          test -s app/src/main/assets/models/tinypar.tpar.gz
+
+      - name: Run unit tests, lint, and build debug & release APKs
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --stacktrace
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/release/app-release.apk
+
+      - name: Prepare named APK artifacts
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/VoxGlass-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/VoxGlass-release.apk
+          ls -lh dist/
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoxGlass-debug-apk
+          path: dist/VoxGlass-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoxGlass-release-apk
+          path: dist/VoxGlass-release.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/VoxGlass-debug.apk
+            dist/VoxGlass-release.apk
+          generate_release_notes: true

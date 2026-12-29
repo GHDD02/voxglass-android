@@ -1,0 +1,26 @@
+package com.voxglass.app
+
+import android.app.Application
+import com.voxglass.app.data.HotwordsStore
+import com.voxglass.app.data.TranscriptRepository
+import com.voxglass.app.engine.ModelInstaller
+import com.voxglass.app.engine.TinyAsrEngine
+
+class VoxGlassApplication : Application() {
+    lateinit var modelInstaller: ModelInstaller
+        private set
+    lateinit var asrEngine: TinyAsrEngine
+        private set
+    lateinit var transcriptRepository: TranscriptRepository
+        private set
+    lateinit var hotwordsStore: HotwordsStore
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        modelInstaller = ModelInstaller(this)
+        asrEngine = TinyAsrEngine()
+        transcriptRepository = TranscriptRepository(filesDir)
+        hotwordsStore = HotwordsStore(filesDir)
+    }
+}

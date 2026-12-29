@@ -1,0 +1,37 @@
+# Gradle & Android Studio
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jks
+*.keystore
+hs_err_pid*
+
+# Downloaded tinyasr sources, prebuilt static libs, and model blobs
+app/src/main/assets/models/
+app/src/main/cpp/tinyasr/
+*.tzf
+*.tzf.gz
+*.onnx
+*.onnx.gz
+*.tpar
+*.tpar.gz
+tinylid.bin
+tinylid.bin.gz
+*.a
+*.so
+*.o
+
+# OS / temp
+.DS_Store
+*~
