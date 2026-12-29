@@ -16,8 +16,8 @@
 ## Сборка APK
 
 Модели (~38 МБ сжатыми) не хранятся в Git. Workflow [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) автоматически:
-1. Загружает зафиксированный коммит `dkaraush/tinyasr` (`8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0`) и 4 `.gz`-модели в `app/src/main/assets/models/`.
-2. Кросс-компилирует `libtinyasr.a` для `aarch64-linux-android` (`--release --features c-api`).
+1. Загружает все 4 `.gz`-модели напрямую с **Hugging Face** ([`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR)) в `app/src/main/assets/models/`.
+2. Загружает и кросс-компилирует нативный движок `libtinyasr.a` из [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (`8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0`) для `aarch64-linux-android` (`--release --features c-api`).
 3. Собирает `libtinyasr_jni.so` с выравниванием страниц `16 KB` для Android 15+.
 4. Запускает unit-тесты, lint и сборку `VoxGlass-debug.apk` / `VoxGlass-release.apk`.
 

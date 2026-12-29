@@ -389,6 +389,31 @@ Java_com_voxglass_app_engine_NativeBridge_nativeFreeModels(
     free_models_internal(vm);
 }
 
+static void soft_normalize_quiet_audio(float *audio, size_t n) {
+    if (!audio || n == 0) {
+        return;
+    }
+    float peak = 0.0f;
+    for (size_t i = 0; i < n; i++) {
+        float a = fabsf(audio[i]);
+        if (isfinite(a) && a > peak) {
+            peak = a;
+        }
+    }
+    if (peak >= 0.004f && peak < 0.25f) {
+        float gain = 0.45f / peak;
+        if (gain > 6.0f) {
+            gain = 6.0f;
+        }
+        for (size_t i = 0; i < n; i++) {
+            float v = audio[i] * gain;
+            if (v > 1.0f) v = 1.0f;
+            else if (v < -1.0f) v = -1.0f;
+            audio[i] = v;
+        }
+    }
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_voxglass_app_engine_NativeBridge_nativeDetectLanguage(
     JNIEnv *env,
@@ -398,6 +423,7 @@ Java_com_voxglass_app_engine_NativeBridge_nativeDetectLanguage(
     jint offset,
     jint length,
     jboolean exact,
+    jboolean is_final,
     jstring mode_j
 ) {
     (void)thiz;
@@ -413,14 +439,16 @@ Java_com_voxglass_app_engine_NativeBridge_nativeDetectLanguage(
     memset(&res, 0, sizeof(res));
 
     if (!audio || n == 0) {
-        res.status = GATE_NO_SPEECH;
+        res.status = is_final ? GATE_NO_SPEECH : GATE_NEED_MORE_SPEECH;
         goto format_out;
     }
+
+    soft_normalize_quiet_audio(audio, n);
 
     float *speech = (float *)malloc(n * sizeof(float));
     if (!speech) {
         free(audio);
-        res.status = GATE_NO_SPEECH;
+        res.status = is_final ? GATE_NO_SPEECH : GATE_NEED_MORE_SPEECH;
         goto format_out;
     }
 
@@ -429,21 +457,21 @@ Java_com_voxglass_app_engine_NativeBridge_nativeDetectLanguage(
 
     if (speech_n < 0) {
         free(speech);
-        res.status = GATE_NO_SPEECH;
+        res.status = is_final ? GATE_NO_SPEECH : GATE_NEED_MORE_SPEECH;
         goto format_out;
     }
 
     float speech_sec = (float)speech_n / 16000.0f;
-    if (speech_sec < 0.40f) {
+    if (speech_sec < (is_final ? 0.35f : 0.40f)) {
         free(speech);
-        voxglass_eval_language_gate(vm->lid_langs, NULL, 0, speech_sec, mode, &res);
+        voxglass_eval_language_gate(vm->lid_langs, NULL, 0, speech_sec, mode, is_final ? 1 : 0, &res);
         goto format_out;
     }
 
     float *probs = (float *)calloc(vm->lid_lang_count, sizeof(float));
     if (!probs) {
         free(speech);
-        res.status = GATE_UNSUPPORTED_LANGUAGE;
+        res.status = is_final ? GATE_UNSUPPORTED_LANGUAGE : GATE_NEED_MORE_SPEECH;
         goto format_out;
     }
 
@@ -459,7 +487,7 @@ Java_com_voxglass_app_engine_NativeBridge_nativeDetectLanguage(
 
     if (pred_rc != 0) {
         free(probs);
-        res.status = GATE_UNSUPPORTED_LANGUAGE;
+        res.status = is_final ? GATE_UNSUPPORTED_LANGUAGE : GATE_NEED_MORE_SPEECH;
         res.speech_sec = speech_sec;
         goto format_out;
     }
@@ -470,6 +498,7 @@ Java_com_voxglass_app_engine_NativeBridge_nativeDetectLanguage(
         vm->lid_lang_count,
         speech_sec,
         mode,
+        is_final ? 1 : 0,
         &res
     );
     free(probs);

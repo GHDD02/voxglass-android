@@ -79,12 +79,13 @@ jobs:
             app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
             app/src/main/cpp/tinyasr/include
             app/src/main/assets/models
-          key: tinyasr-${{ env.TINYASR_COMMIT }}-arm64-api${{ env.ANDROID_API_LEVEL }}-v1
+          key: tinyasr-hf-${{ env.TINYASR_COMMIT }}-arm64-api${{ env.ANDROID_API_LEVEL }}-v2
 
-      - name: Fetch pinned tinyasr & cross-compile libtinyasr.a (arm64-v8a)
+      - name: Fetch pinned tinyasr runtime & download models from Hugging Face
         if: steps.cache_tinyasr.outputs.cache-hit != 'true'
         env:
           NDK_BIN: ${{ steps.android_env.outputs.ndk_bin }}
+          HF_MODELS_BASE: https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models
         run: |
           SRC_DIR="$RUNNER_TEMP/tinyasr-src"
           rm -rf "$SRC_DIR"
@@ -97,11 +98,7 @@ jobs:
             /include/ \
             /Cargo.toml \
             /LICENSE \
-            /LICENSE-EXCEPTION.md \
-            /models/en-ru-uk.tzf.gz \
-            /models/silero_vad.onnx.gz \
-            /models/tinylid.bin.gz \
-            /models/tinypar.tpar.gz
+            /LICENSE-EXCEPTION.md
 
           mkdir -p app/src/main/cpp/tinyasr/prebuilt/arm64-v8a
           mkdir -p app/src/main/cpp/tinyasr/include
@@ -122,11 +119,13 @@ jobs:
           cp "$SRC_DIR/include/tinyasr.h" "$SRC_DIR/include/tinylid.h" \
              app/src/main/cpp/tinyasr/include/
 
-          cp "$SRC_DIR/models/en-ru-uk.tzf.gz" \
-             "$SRC_DIR/models/silero_vad.onnx.gz" \
-             "$SRC_DIR/models/tinylid.bin.gz" \
-             "$SRC_DIR/models/tinypar.tpar.gz" \
-             app/src/main/assets/models/
+          for model in en-ru-uk.tzf.gz silero_vad.onnx.gz tinylid.bin.gz tinypar.tpar.gz; do
+            echo "Downloading $model from Hugging Face (TelegramMessenger/TinyASR)..."
+            curl -fsSL --retry 3 --retry-delay 2 \
+              "${HF_MODELS_BASE}/${model}" \
+              -o "app/src/main/assets/models/${model}"
+            gzip -t "app/src/main/assets/models/${model}"
+          done
 
           ls -lh app/src/main/cpp/tinyasr/prebuilt/arm64-v8a/libtinyasr.a
           ls -lh app/src/main/assets/models/

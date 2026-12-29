@@ -53,7 +53,7 @@ internal fun copyStreamAutoGunzip(raw: InputStream, out: OutputStream) {
 
 class ModelInstaller(private val context: Context) {
     private val modelsDir = File(context.filesDir, "models")
-    private val markerFile = File(modelsDir, ".installed_v1")
+    private val markerFile = File(modelsDir, ".installed_v2")
 
     private val _state = MutableStateFlow<ModelInstallState>(ModelInstallState.Idle)
     val state: StateFlow<ModelInstallState> = _state.asStateFlow()

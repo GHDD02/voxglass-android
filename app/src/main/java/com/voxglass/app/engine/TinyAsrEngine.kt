@@ -103,13 +103,13 @@ class TinyAsrEngine {
                 preBuffer.append(chunk)
                 samplesSinceLastCheck += chunk.size
                 val total = preBuffer.size
-                val minInitial = 16_000 * 2 // ~2.0 s for confident language gate
-                val recheckInterval = 12_800 // 0.8 s
+                val minInitial = 16_000 // ~1.0 s before first check
+                val recheckInterval = 8_000 // recheck every 0.5 s
                 if (total < minInitial || samplesSinceLastCheck < recheckInterval) {
                     return@withContext emptyList()
                 }
                 samplesSinceLastCheck = 0
-                runLiveLanguageGateAndMaybeStart()
+                runLiveLanguageGateAndMaybeStart(exact = false, isFinal = false)
             }
 
             LiveGateState.STREAMING -> {
@@ -136,7 +136,7 @@ class TinyAsrEngine {
         when (liveState) {
             LiveGateState.BUFFERING_FOR_LID -> {
                 if (preBuffer.size > 0 && modelHandle != 0L) {
-                    val gateUpdates = runLiveLanguageGateAndMaybeStart(exact = true)
+                    val gateUpdates = runLiveLanguageGateAndMaybeStart(exact = true, isFinal = true)
                     out.addAll(gateUpdates)
                     if (liveState == LiveGateState.STREAMING && liveSessionHandle != 0L) {
                         val rawFinish = NativeBridge.nativeSessionFinish(liveSessionHandle)
@@ -166,7 +166,10 @@ class TinyAsrEngine {
         releaseLiveSessionLocked()
     }
 
-    private fun runLiveLanguageGateAndMaybeStart(exact: Boolean = false): List<LiveAsrUpdate> {
+    private fun runLiveLanguageGateAndMaybeStart(
+        exact: Boolean = false,
+        isFinal: Boolean = false
+    ): List<LiveAsrUpdate> {
         val buf = preBuffer.snapshot()
         val rawGate = NativeBridge.nativeDetectLanguage(
             handle = modelHandle,
@@ -174,6 +177,7 @@ class TinyAsrEngine {
             offset = 0,
             length = buf.size,
             exact = exact,
+            isFinal = isFinal,
             mode = liveMode.code
         )
         val result = runCatching { AsrJsonParser.parseGate(rawGate) }.getOrElse {
@@ -181,13 +185,18 @@ class TinyAsrEngine {
         }
 
         return when (result.status) {
+            GateStatus.NEED_MORE_SPEECH -> {
+                // Keep buffering (cap tail at 16s during long silence) without rejecting early
+                preBuffer.keepTail(16_000 * 16)
+                emptyList()
+            }
+
             GateStatus.NO_SPEECH -> {
-                if (exact) {
+                if (isFinal) {
                     liveState = LiveGateState.REJECTED
                     listOf(LiveAsrUpdate.NoSpeech)
                 } else {
-                    // Keep only the latest 12s while waiting for speech during live recording
-                    preBuffer.keepTail(16_000 * 12)
+                    preBuffer.keepTail(16_000 * 16)
                     emptyList()
                 }
             }
@@ -223,7 +232,8 @@ class TinyAsrEngine {
                         confidence = if (chosenLang == "ru") result.pRu else result.pEn
                     )
                 )
-                val replayRaw = NativeBridge.nativeSessionPush(s, buf, 0, buf.size)
+                val replayBuf = normalizeQuietBuffer(buf)
+                val replayRaw = NativeBridge.nativeSessionPush(s, replayBuf, 0, replayBuf.size)
                 preBuffer.clear()
                 val events = runCatching { AsrJsonParser.parseEvents(replayRaw) }.getOrDefault(emptyList())
                 if (events.isNotEmpty()) {
@@ -232,6 +242,17 @@ class TinyAsrEngine {
                 updates
             }
         }
+    }
+
+    private fun normalizeQuietBuffer(samples: FloatArray): FloatArray {
+        var peak = 0f
+        for (v in samples) {
+            val a = kotlin.math.abs(v)
+            if (a > peak) peak = a
+        }
+        if (peak < 0.004f || peak >= 0.18f) return samples
+        val gain = (0.40f / peak).coerceAtMost(5.0f)
+        return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-1f, 1f) }
     }
 
     private fun releaseLiveSessionLocked() {
@@ -282,7 +303,7 @@ class TinyAsrEngine {
                     if (lidBuffer.size >= 16_000 * 30) {
                         val decision = detectFileLanguageOnEngine(lidBuffer.snapshot(), mode)
                         when (decision.status) {
-                            GateStatus.NO_SPEECH -> {
+                            GateStatus.NO_SPEECH, GateStatus.NEED_MORE_SPEECH -> {
                                 rejected = true
                                 onUpdate(FileAsrUpdate.NoSpeech)
                                 return@decodeTo16kMono
@@ -335,7 +356,7 @@ class TinyAsrEngine {
                 }
                 val decision = detectFileLanguageOnEngine(lidBuffer.snapshot(), mode)
                 when (decision.status) {
-                    GateStatus.NO_SPEECH -> {
+                    GateStatus.NO_SPEECH, GateStatus.NEED_MORE_SPEECH -> {
                         onUpdate(FileAsrUpdate.NoSpeech)
                         return
                     }
@@ -411,6 +432,7 @@ class TinyAsrEngine {
             offset = 0,
             length = samples.size,
             exact = true,
+            isFinal = true,
             mode = mode.code
         )
         AsrJsonParser.parseGate(raw)

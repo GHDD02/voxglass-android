@@ -126,6 +126,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             LiveCaptureService.status.collect { status ->
                 if (status.error != null) {
                     _messages.tryEmit(UiSnackbarMessage(status.error))
+                    if (!status.isRunning && !liveWasRunning) {
+                        _uiState.update {
+                            it.copy(
+                                isRecording = false,
+                                isPaused = false,
+                                isDetectingLang = false
+                            )
+                        }
+                    }
                 }
                 if (status.isRunning) {
                     liveWasRunning = true

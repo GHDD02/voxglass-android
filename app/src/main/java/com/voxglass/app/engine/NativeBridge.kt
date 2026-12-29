@@ -7,7 +7,8 @@ import kotlinx.serialization.json.Json
 enum class GateStatus {
     OK,
     NO_SPEECH,
-    UNSUPPORTED_LANGUAGE
+    UNSUPPORTED_LANGUAGE,
+    NEED_MORE_SPEECH
 }
 
 data class LanguageDetectionResult(
@@ -64,6 +65,7 @@ object AsrJsonParser {
         val status = when (dto.status) {
             "OK" -> GateStatus.OK
             "NO_SPEECH" -> GateStatus.NO_SPEECH
+            "NEED_MORE_SPEECH" -> GateStatus.NEED_MORE_SPEECH
             else -> GateStatus.UNSUPPORTED_LANGUAGE
         }
         return LanguageDetectionResult(
@@ -140,6 +142,7 @@ object NativeBridge {
         offset: Int,
         length: Int,
         exact: Boolean,
+        isFinal: Boolean,
         mode: String
     ): String
 

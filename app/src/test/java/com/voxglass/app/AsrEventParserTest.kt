@@ -53,5 +53,11 @@ class AsrEventParserTest {
         assertEquals(GateStatus.UNSUPPORTED_LANGUAGE, rejected.status)
         assertEquals("fr", rejected.topLang)
         assertEquals("", rejected.lang)
+        val waiting = AsrJsonParser.parseGate(
+            """{"status":"NEED_MORE_SPEECH","lang":"","pRu":0.398,"pEn":0.003,"topLang":"ru","topProb":0.398,"speechSec":0.680}"""
+        )
+        assertEquals(GateStatus.NEED_MORE_SPEECH, waiting.status)
+        assertEquals("ru", waiting.topLang)
+        assertEquals(0.680f, waiting.speechSec, 1e-3f)
     }
 }

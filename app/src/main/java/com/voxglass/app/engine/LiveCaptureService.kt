@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.sqrt
 
@@ -62,7 +63,9 @@ data class CaptureStatus(
 
 /**
  * Android 14/15 compliant foreground capture service supporting Microphone and System Audio
- * (AudioPlaybackCapture via MediaProjection on API 29+). Passes ONLY the active FGS type flag.
+ * (AudioPlaybackCapture via MediaProjection on API 29+).
+ * Prefers PCM_16BIT + MIC source (reliable hardware gain across OEM phones) with clean fallback
+ * to VOICE_RECOGNITION and 48 kHz / 44.1 kHz resampled to 16 kHz, plus gentle live soft-AGC.
  */
 class LiveCaptureService : Service() {
 
@@ -96,90 +99,99 @@ class LiveCaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START_MIC -> {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    _status.value = CaptureStatus(error = "Нет разрешения на микрофон")
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                startForegroundWithType(
-                    source = TranscriptSource.MICROPHONE,
-                    fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    } else {
-                        0
+        try {
+            when (intent?.action) {
+                ACTION_START_MIC -> {
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        _status.value = CaptureStatus(isRunning = false, error = "Нет разрешения на микрофон")
+                        stopSelf()
+                        return START_NOT_STICKY
                     }
-                )
-                startAudioLoop(TranscriptSource.MICROPHONE, null)
-            }
-
-            ACTION_START_SYSTEM -> {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    _status.value = CaptureStatus(error = "Захват системного звука требует Android 10+")
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    _status.value = CaptureStatus(error = "Нет разрешения RECORD_AUDIO")
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
-                val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
-                }
-                if (resultCode != Activity.RESULT_OK || data == null) {
-                    _status.value = CaptureStatus(error = "Разрешение на захват звука не предоставлено")
-                    stopSelf()
-                    return START_NOT_STICKY
+                    startForegroundWithType(
+                        source = TranscriptSource.MICROPHONE,
+                        fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        } else {
+                            0
+                        }
+                    )
+                    startAudioLoop(TranscriptSource.MICROPHONE, null)
                 }
 
-                // Android 14/15 requirement: startForeground(MEDIA_PROJECTION) strictly AFTER consent and BEFORE getMediaProjection.
-                startForegroundWithType(
-                    source = TranscriptSource.SYSTEM,
-                    fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                    } else {
-                        0
+                ACTION_START_SYSTEM -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        _status.value = CaptureStatus(isRunning = false, error = "Захват системного звука требует Android 10+")
+                        stopSelf()
+                        return START_NOT_STICKY
                     }
-                )
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        _status.value = CaptureStatus(isRunning = false, error = "Нет разрешения RECORD_AUDIO")
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
+                    val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+                    }
+                    if (resultCode != Activity.RESULT_OK || data == null) {
+                        _status.value = CaptureStatus(isRunning = false, error = "Разрешение на захват звука не предоставлено")
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
 
-                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                val projection = mpm.getMediaProjection(resultCode, data)
-                if (projection == null) {
-                    _status.value = CaptureStatus(error = "Не удалось получить сессию MediaProjection")
-                    stopForegroundAndSelf()
-                    return START_NOT_STICKY
+                    // Android 14/15 requirement: startForeground(MEDIA_PROJECTION) strictly AFTER consent and BEFORE getMediaProjection.
+                    startForegroundWithType(
+                        source = TranscriptSource.SYSTEM,
+                        fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                        } else {
+                            0
+                        }
+                    )
+
+                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    val projection = mpm.getMediaProjection(resultCode, data)
+                    if (projection == null) {
+                        _status.value = CaptureStatus(isRunning = false, error = "Не удалось получить сессию MediaProjection")
+                        stopForegroundAndSelf()
+                        return START_NOT_STICKY
+                    }
+                    // Android 14/15 requirement: register callback before starting capture.
+                    projection.registerCallback(projectionCallback, null)
+                    mediaProjection = projection
+                    startAudioLoop(TranscriptSource.SYSTEM, projection)
                 }
-                // Android 14/15 requirement: register callback before starting capture.
-                projection.registerCallback(projectionCallback, null)
-                mediaProjection = projection
-                startAudioLoop(TranscriptSource.SYSTEM, projection)
-            }
 
-            ACTION_PAUSE -> {
-                if (running) {
-                    paused = true
-                    _status.value = _status.value.copy(isPaused = true)
-                    updateNotification()
+                ACTION_PAUSE -> {
+                    if (running) {
+                        paused = true
+                        _status.value = _status.value.copy(isPaused = true)
+                        updateNotification()
+                    }
+                }
+
+                ACTION_RESUME -> {
+                    if (running) {
+                        paused = false
+                        _status.value = _status.value.copy(isPaused = false)
+                        updateNotification()
+                    }
+                }
+
+                ACTION_STOP -> {
+                    stopCaptureInternal(notifyError = null)
                 }
             }
-
-            ACTION_RESUME -> {
-                if (running) {
-                    paused = false
-                    _status.value = _status.value.copy(isPaused = false)
-                    updateNotification()
-                }
-            }
-
-            ACTION_STOP -> {
-                stopCaptureInternal(notifyError = null)
-            }
+        } catch (t: Throwable) {
+            running = false
+            _status.value = CaptureStatus(
+                isRunning = false,
+                error = t.message ?: "Ошибка запуска записи"
+            )
+            stopForegroundAndSelf()
         }
         return START_NOT_STICKY
     }
@@ -192,7 +204,7 @@ class LiveCaptureService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun startAudioLoop(source: TranscriptSource, projection: MediaProjection?) {
-        stopCaptureJobsOnly()
+        stopCaptureJobsImmediately()
         paused = false
         running = true
         totalSamplesCaptured = 0L
@@ -201,12 +213,12 @@ class LiveCaptureService : Service() {
         val wavFile = File(recDir, "voxglass_${System.currentTimeMillis()}.wav")
         wavWriter = runCatching { WavWriter(wavFile, 16_000) }.getOrNull()
 
-        val recordResult = createAudioRecord(source, projection)
-        val record = recordResult.first
-        val isFloat = recordResult.second
+        val (record, isFloat, actualSampleRate) = createAudioRecord(source, projection)
         if (record == null) {
             running = false
-            _status.value = CaptureStatus(error = "Не удалось открыть аудиопоток")
+            runCatching { wavWriter?.close() }
+            wavWriter = null
+            _status.value = CaptureStatus(isRunning = false, error = "Не удалось открыть аудиопоток")
             stopForegroundAndSelf()
             return
         }
@@ -221,7 +233,7 @@ class LiveCaptureService : Service() {
             error = null
         )
 
-        val chunkChannel = Channel<CaptureChunk>(capacity = 32)
+        val chunkChannel = Channel<CaptureChunk>(capacity = 256)
         consumerJob = serviceScope.launch {
             for (c in chunkChannel) {
                 _chunks.emit(c)
@@ -232,10 +244,12 @@ class LiveCaptureService : Service() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             try {
                 record.startRecording()
-                val chunkSamples = 1_600 // 100 ms at 16 kHz
+                val chunkSamples = (actualSampleRate / 10).coerceAtLeast(1_600) // ~100 ms
                 val floatBuf = FloatArray(chunkSamples)
                 val shortBuf = ShortArray(chunkSamples)
                 var lastNotifSec = -1
+                var agcGain = 1.0f
+                var remainder = FloatArray(0)
 
                 while (isActive && running) {
                     val readCount = if (isFloat) {
@@ -243,30 +257,67 @@ class LiveCaptureService : Service() {
                     } else {
                         record.read(shortBuf, 0, chunkSamples, AudioRecord.READ_BLOCKING)
                     }
-                    if (readCount <= 0) continue
+                    if (readCount <= 0) {
+                        if (!running) break
+                        continue
+                    }
                     if (paused) continue
 
-                    val pcm = FloatArray(readCount)
-                    var sumSq = 0.0
+                    val rawMono = FloatArray(readCount)
                     if (isFloat) {
                         for (i in 0 until readCount) {
-                            val v = floatBuf[i].coerceIn(-1f, 1f)
-                            pcm[i] = v
-                            sumSq += v * v
+                            rawMono[i] = floatBuf[i].coerceIn(-1f, 1f)
                         }
                     } else {
                         for (i in 0 until readCount) {
-                            val v = (shortBuf[i] / 32768f).coerceIn(-1f, 1f)
-                            pcm[i] = v
-                            sumSq += v * v
+                            rawMono[i] = (shortBuf[i] / 32768f).coerceIn(-1f, 1f)
                         }
                     }
-                    val rms = sqrt(sumSq / readCount).toFloat()
-                    wavWriter?.writeFloatSamples(pcm)
-                    totalSamplesCaptured += readCount
+
+                    val pcm16k = if (actualSampleRate == 16_000) {
+                        rawMono
+                    } else {
+                        val combined = if (remainder.isEmpty()) {
+                            rawMono
+                        } else {
+                            FloatArray(remainder.size + rawMono.size).also {
+                                remainder.copyInto(it, 0)
+                                rawMono.copyInto(it, remainder.size)
+                            }
+                        }
+                        val (toProcess, left) = splitForCleanResample(combined, actualSampleRate)
+                        remainder = left
+                        if (toProcess.isEmpty()) continue
+                        AudioResampler.resampleTo16k(toProcess, actualSampleRate)
+                    }
+                    if (pcm16k.isEmpty()) continue
+
+                    var sumSq = 0.0
+                    for (v in pcm16k) {
+                        sumSq += v * v
+                    }
+                    val rawRms = sqrt(sumSq / pcm16k.size).toFloat()
+
+                    // Gentle smoothed soft-AGC for quiet phone microphones (capped at 4x, gated above noise floor)
+                    val targetGain = if (rawRms > 0.003f && rawRms < 0.08f) {
+                        (0.11f / rawRms).coerceIn(1.0f, 4.0f)
+                    } else {
+                        1.0f
+                    }
+                    agcGain = agcGain * 0.7f + targetGain * 0.3f
+
+                    val outPcm = if (agcGain > 1.05f) {
+                        FloatArray(pcm16k.size) { i -> (pcm16k[i] * agcGain).coerceIn(-1f, 1f) }
+                    } else {
+                        pcm16k
+                    }
+                    val boostedRms = (rawRms * agcGain).coerceIn(0f, 1f)
+
+                    wavWriter?.writeFloatSamples(outPcm)
+                    totalSamplesCaptured += outPcm.size
                     val elapsedSec = totalSamplesCaptured / 16_000f
 
-                    chunkChannel.trySend(CaptureChunk(pcm, rms, elapsedSec))
+                    chunkChannel.trySend(CaptureChunk(outPcm, boostedRms, elapsedSec))
                     _status.value = _status.value.copy(elapsedSec = elapsedSec)
 
                     val secInt = elapsedSec.toInt()
@@ -285,18 +336,31 @@ class LiveCaptureService : Service() {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun createAudioRecord(source: TranscriptSource, projection: MediaProjection?): Pair<AudioRecord?, Boolean> {
-        val sampleRate = 16_000
-        val channelConfig = AudioFormat.CHANNEL_IN_MONO
-        val minFloat = AudioRecord.getMinBufferSize(sampleRate, channelConfig, AudioFormat.ENCODING_PCM_FLOAT)
-        val tryFloat = minFloat > 0
-        val floatBufBytes = maxOf(minFloat, sampleRate * 4 / 2)
-        val min16 = AudioRecord.getMinBufferSize(sampleRate, channelConfig, AudioFormat.ENCODING_PCM_16BIT)
-        val pcm16BufBytes = maxOf(min16.coerceAtLeast(3200), sampleRate * 2 / 2)
+    private fun splitForCleanResample(samples: FloatArray, srcRate: Int): Pair<FloatArray, FloatArray> {
+        val factor = when (srcRate) {
+            48_000 -> 3
+            32_000 -> 2
+            else -> return samples to FloatArray(0)
+        }
+        val usable = (samples.size / factor) * factor
+        if (usable == samples.size) return samples to FloatArray(0)
+        if (usable == 0) return FloatArray(0) to samples
+        return samples.copyOfRange(0, usable) to samples.copyOfRange(usable, samples.size)
+    }
 
-        fun buildWith(encoding: Int, bufferBytes: Int): AudioRecord? {
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecord(
+        source: TranscriptSource,
+        projection: MediaProjection?
+    ): Triple<AudioRecord?, Boolean, Int> {
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+
+        fun tryBuild(audioSource: Int?, sampleRate: Int, encoding: Int): AudioRecord? {
             return runCatching {
+                val minBytes = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
+                if (minBytes <= 0) return@runCatching null
+                val bytesPerSample = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
+                val bufferBytes = maxOf(minBytes * 2, sampleRate * bytesPerSample / 2)
                 val format = AudioFormat.Builder()
                     .setEncoding(encoding)
                     .setSampleRate(sampleRate)
@@ -314,7 +378,7 @@ class LiveCaptureService : Service() {
                         .build()
                     builder.setAudioPlaybackCaptureConfig(config)
                 } else {
-                    builder.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                    builder.setAudioSource(audioSource ?: MediaRecorder.AudioSource.MIC)
                 }
 
                 val ar = builder.build()
@@ -325,19 +389,41 @@ class LiveCaptureService : Service() {
             }.getOrNull()
         }
 
-        if (tryFloat) {
-            buildWith(AudioFormat.ENCODING_PCM_FLOAT, floatBufBytes)?.let { return it to true }
+        if (source == TranscriptSource.SYSTEM) {
+            val rates = intArrayOf(16_000, 48_000, 44_100)
+            for (rate in rates) {
+                tryBuild(null, rate, AudioFormat.ENCODING_PCM_16BIT)?.let { return Triple(it, false, rate) }
+            }
+            for (rate in rates) {
+                tryBuild(null, rate, AudioFormat.ENCODING_PCM_FLOAT)?.let { return Triple(it, true, rate) }
+            }
+            return Triple(null, false, 16_000)
         }
-        return buildWith(AudioFormat.ENCODING_PCM_16BIT, pcm16BufBytes) to false
+
+        // Prefer PCM_16BIT + MIC first for reliable OEM hardware gain; fall back cleanly.
+        val candidates = listOf(
+            Triple(MediaRecorder.AudioSource.MIC, 16_000, AudioFormat.ENCODING_PCM_16BIT),
+            Triple(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16_000, AudioFormat.ENCODING_PCM_16BIT),
+            Triple(MediaRecorder.AudioSource.MIC, 48_000, AudioFormat.ENCODING_PCM_16BIT),
+            Triple(MediaRecorder.AudioSource.MIC, 44_100, AudioFormat.ENCODING_PCM_16BIT),
+            Triple(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16_000, AudioFormat.ENCODING_PCM_FLOAT),
+            Triple(MediaRecorder.AudioSource.MIC, 16_000, AudioFormat.ENCODING_PCM_FLOAT)
+        )
+        for ((src, rate, enc) in candidates) {
+            tryBuild(src, rate, enc)?.let {
+                return Triple(it, enc == AudioFormat.ENCODING_PCM_FLOAT, rate)
+            }
+        }
+        return Triple(null, false, 16_000)
     }
 
-    private fun stopCaptureJobsOnly() {
+    private fun stopCaptureJobsImmediately() {
         running = false
+        runCatching { audioRecord?.stop() }
         captureJob?.cancel()
         captureJob = null
         consumerJob?.cancel()
         consumerJob = null
-        runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
         runCatching { wavWriter?.close() }
@@ -345,23 +431,44 @@ class LiveCaptureService : Service() {
     }
 
     private fun stopCaptureInternal(notifyError: String?) {
-        val lastElapsed = totalSamplesCaptured / 16_000f
-        val lastWav = wavWriter?.file?.absolutePath ?: _status.value.wavPath
-        stopCaptureJobsOnly()
-        mediaProjection?.let { proj ->
-            runCatching { proj.unregisterCallback(projectionCallback) }
-            runCatching { proj.stop() }
-        }
+        val cJob = captureJob
+        val consJob = consumerJob
+        val record = audioRecord
+        val writer = wavWriter
+        val proj = mediaProjection
+        captureJob = null
+        consumerJob = null
+        audioRecord = null
+        wavWriter = null
         mediaProjection = null
-        _status.value = CaptureStatus(
-            isRunning = false,
-            isPaused = false,
-            source = activeSource,
-            elapsedSec = lastElapsed,
-            wavPath = lastWav,
-            error = notifyError
-        )
-        stopForegroundAndSelf()
+        running = false
+
+        runCatching { record?.stop() }
+
+        serviceScope.launch {
+            withTimeoutOrNull(450L) {
+                cJob?.join()
+                consJob?.join()
+            }
+            cJob?.cancel()
+            consJob?.cancel()
+            runCatching { record?.release() }
+            runCatching { writer?.close() }
+            proj?.let {
+                runCatching { it.unregisterCallback(projectionCallback) }
+                runCatching { it.stop() }
+            }
+            val lastElapsed = totalSamplesCaptured / 16_000f
+            _status.value = CaptureStatus(
+                isRunning = false,
+                isPaused = false,
+                source = activeSource,
+                elapsedSec = lastElapsed,
+                wavPath = writer?.file?.absolutePath ?: _status.value.wavPath,
+                error = notifyError
+            )
+            stopForegroundAndSelf()
+        }
     }
 
     private fun stopForegroundAndSelf() {
@@ -370,7 +477,7 @@ class LiveCaptureService : Service() {
     }
 
     override fun onDestroy() {
-        stopCaptureJobsOnly()
+        stopCaptureJobsImmediately()
         mediaProjection?.let { proj ->
             runCatching { proj.unregisterCallback(projectionCallback) }
             runCatching { proj.stop() }
@@ -459,7 +566,7 @@ class LiveCaptureService : Service() {
         private val _status = MutableStateFlow(CaptureStatus())
         val status: StateFlow<CaptureStatus> = _status.asStateFlow()
 
-        private val _chunks = MutableSharedFlow<CaptureChunk>(extraBufferCapacity = 64)
+        private val _chunks = MutableSharedFlow<CaptureChunk>(extraBufferCapacity = 256)
         val chunks: SharedFlow<CaptureChunk> = _chunks.asSharedFlow()
 
         fun startMic(context: Context) {

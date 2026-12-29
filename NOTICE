@@ -7,11 +7,15 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version (see LICENSE and LICENSE-EXCEPTION.md).
 
 Third-party components:
-1. tinyasr (https://github.com/dkaraush/tinyasr)
+1. tinyasr runtime (https://github.com/dkaraush/tinyasr)
    Pinned commit: 8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0
    License: GNU GPL v3.0 or later with app-store exception (LICENSE-EXCEPTION.md)
-   Includes tinyasr speech recognizer, tinylid language identification, and tinypar paragrapher.
+   Includes tinyasr inference library, tinylid language identification, and tinypar paragrapher.
 
-2. Silero VAD (https://github.com/snakers4/silero-vad)
+2. TinyASR models (https://huggingface.co/TelegramMessenger/TinyASR)
+   Runtime model files downloaded directly from Hugging Face during CI build:
+   en-ru-uk.tzf.gz, tinylid.bin.gz, tinypar.tpar.gz, silero_vad.onnx.gz.
+
+3. Silero VAD (https://github.com/snakers4/silero-vad)
    License: MIT License
    Model file: silero_vad.onnx
