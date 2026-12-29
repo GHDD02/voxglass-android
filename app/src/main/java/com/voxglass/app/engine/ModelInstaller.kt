@@ -6,8 +6,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.zip.GZIPInputStream
 
 data class ModelPaths(
@@ -22,6 +25,30 @@ sealed interface ModelInstallState {
     data class Installing(val progress: Float, val label: String) : ModelInstallState
     data class Ready(val paths: ModelPaths) : ModelInstallState
     data class Error(val message: String) : ModelInstallState
+}
+
+/**
+ * Copies an asset stream to [out], automatically gunzipping when the stream starts with
+ * gzip magic bytes (0x1F, 0x8B). Handles both AAPT2-decompressed assets (*.tzf, *.onnx, *.bin)
+ * and raw gzipped assets (*.gz).
+ */
+internal fun copyStreamAutoGunzip(raw: InputStream, out: OutputStream) {
+    val buffered = BufferedInputStream(raw, 64 * 1024)
+    buffered.mark(2)
+    val b0 = buffered.read()
+    val b1 = buffered.read()
+    buffered.reset()
+    val isGzip = (b0 == 0x1F && b1 == 0x8B)
+    val source: InputStream = if (isGzip) GZIPInputStream(buffered, 64 * 1024) else buffered
+    source.use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            out.write(buffer, 0, read)
+        }
+        out.flush()
+    }
 }
 
 class ModelInstaller(private val context: Context) {
@@ -44,6 +71,12 @@ class ModelInstaller(private val context: Context) {
         val label: String,
         val required: Boolean
     )
+
+    private fun resolveAssetName(spec: ModelSpec, assetList: Set<String>): String? = when {
+        spec.targetName in assetList -> spec.targetName
+        spec.assetName in assetList -> spec.assetName
+        else -> null
+    }
 
     fun currentPathsIfReady(): ModelPaths? {
         if (!markerFile.exists()) return null
@@ -70,21 +103,22 @@ class ModelInstaller(private val context: Context) {
         try {
             modelsDir.mkdirs()
             val assetList = context.assets.list("models")?.toSet().orEmpty()
-            val requiredMissing = specs.filter { it.required && it.assetName !in assetList }
+            val resolved = specs.map { spec -> spec to resolveAssetName(spec, assetList) }
+            val requiredMissing = resolved.filter { (spec, found) -> spec.required && found == null }
             if (requiredMissing.isNotEmpty()) {
-                val msg = "В сборке APK отсутствуют модели: ${requiredMissing.joinToString { it.assetName }}"
+                val msg = "В сборке APK отсутствуют модели: ${requiredMissing.joinToString { it.first.targetName }}"
                 _state.value = ModelInstallState.Error(msg)
                 return@withContext Result.failure(IllegalStateException(msg))
             }
 
-            val presentSpecs = specs.filter { it.assetName in assetList }
-            presentSpecs.forEachIndexed { index, spec ->
+            val presentSpecs = resolved.mapNotNull { (spec, found) -> found?.let { spec to it } }
+            presentSpecs.forEachIndexed { index, (spec, actualAssetName) ->
                 val baseProgress = index.toFloat() / presentSpecs.size.coerceAtLeast(1)
                 _state.value = ModelInstallState.Installing(
                     progress = baseProgress,
                     label = "Распаковка: ${spec.label}"
                 )
-                extractAsset(spec.assetName, File(modelsDir, spec.targetName))
+                extractAsset(actualAssetName, File(modelsDir, spec.targetName))
                 _state.value = ModelInstallState.Installing(
                     progress = (index + 1).toFloat() / presentSpecs.size.coerceAtLeast(1),
                     label = "Готово: ${spec.label}"
@@ -107,16 +141,8 @@ class ModelInstaller(private val context: Context) {
         val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
         if (tmpFile.exists()) tmpFile.delete()
         context.assets.open("models/$assetName").use { raw ->
-            GZIPInputStream(raw, 64 * 1024).use { gz ->
-                FileOutputStream(tmpFile).use { fos ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = gz.read(buffer)
-                        if (read <= 0) break
-                        fos.write(buffer, 0, read)
-                    }
-                    fos.flush()
-                }
+            FileOutputStream(tmpFile).use { fos ->
+                copyStreamAutoGunzip(raw, fos)
             }
         }
         if (outFile.exists()) outFile.delete()
