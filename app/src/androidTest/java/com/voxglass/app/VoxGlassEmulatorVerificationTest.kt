@@ -56,6 +56,14 @@ class VoxGlassEmulatorVerificationTest {
         assertTrue("Screenshot missing or empty: ${out.absolutePath}", out.exists() && out.length() > 1024L)
     }
 
+    private fun dismissSystemDialogsIfAny() {
+        val btn = uiDevice.findObject(UiSelector().textMatches("(?i)Close app|Wait"))
+        if (btn.exists()) {
+            runCatching { btn.click() }
+            Thread.sleep(500L)
+        }
+    }
+
     @Test
     fun verifyNativeEngineAllScreensAndOverlayOnRealEmulator() {
         // 1. Wait for Hugging Face model extraction & real x86_64 libtinyasr_jni.so initialization
@@ -66,6 +74,7 @@ class VoxGlassEmulatorVerificationTest {
         val initError = app.liveSessionController.state.value.engineError
         assertTrue("TinyASR failed to initialize on emulator: $initError", initError == null)
         assertTrue("Expected engineReady == true", app.liveSessionController.state.value.engineReady)
+        dismissSystemDialogsIfAny()
 
         // 2. Smoke-test native C DSP directly on Android ART
         NativeBridge.ensureLoaded()
@@ -177,6 +186,9 @@ class VoxGlassEmulatorVerificationTest {
         if (composeRule.onAllNodesWithText("Контекст и автозамены").fetchSemanticsNodes().isNotEmpty()) {
             uiDevice.pressBack()
             composeRule.waitForIdle()
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            app.hotwordsStore.profile.value.title == "Интерстеллар фильм"
         }
         assertEquals("Интерстеллар фильм", app.hotwordsStore.profile.value.title)
 

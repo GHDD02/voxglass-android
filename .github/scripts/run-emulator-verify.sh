@@ -14,6 +14,10 @@ adb shell pm grant com.voxglass.app android.permission.POST_NOTIFICATIONS || tru
 # Ensure screen is awake and unlocked for Compose & overlay rendering
 adb shell input keyevent KEYCODE_WAKEUP || true
 adb shell wm dismiss-keyguard || true
+# Prevent cold-boot system ANR popups (e.g. Pixel Launcher) from blocking UI tests
+adb shell settings put global hide_error_dialogs 1 || true
+adb shell settings put secure anr_show_background 0 || true
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
 
 set +e
 adb shell am instrument -w \
