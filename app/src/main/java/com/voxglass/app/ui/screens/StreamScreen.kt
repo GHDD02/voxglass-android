@@ -214,37 +214,34 @@ fun StreamScreen(
                     )
                 }
             }
-            Spacer(Modifier.width(4.dp))
-            IconButton(
-                onClick = onToggleOverlay,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (overlayRunning) palette.accentSoft else palette.glassInset)
-                    .border(
-                        1.dp,
-                        if (overlayRunning) palette.accent else palette.glassBorder,
-                        CircleShape
-                    )
+            Spacer(Modifier.width(6.dp))
+            HeaderIconCircle(
+                selected = overlayRunning,
+                accentBorder = overlayRunning,
+                onClick = onToggleOverlay
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Subtitles,
                     contentDescription = "Плавающая кнопка и субтитры",
                     tint = if (overlayRunning) palette.accentText else palette.inkSoft,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(4.dp))
-            GlassPill(selected = hotwordsCount > 0, onClick = onOpenHotwords) {
+            Spacer(Modifier.width(6.dp))
+            GlassPill(
+                selected = hotwordsCount > 0,
+                onClick = onOpenHotwords,
+                modifier = Modifier.height(36.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.AutoMirrored.Rounded.MenuBook,
                         contentDescription = "Контекст и автозамены",
                         tint = if (hotwordsCount > 0) palette.accentText else palette.inkSoft,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     if (hotwordsCount > 0) {
-                        Spacer(Modifier.width(3.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text(
                             "$hotwordsCount",
                             color = palette.accentText,
@@ -254,36 +251,28 @@ fun StreamScreen(
                     }
                 }
             }
-            Spacer(Modifier.width(4.dp))
-            IconButton(
-                onClick = onOpenQualitySettings,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (highQualityBeam) palette.accentSoft else palette.glassInset)
-                    .border(1.dp, palette.glassBorder, CircleShape)
+            Spacer(Modifier.width(6.dp))
+            HeaderIconCircle(
+                selected = highQualityBeam,
+                onClick = onOpenQualitySettings
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
                     contentDescription = "Качество и настройки",
                     tint = if (highQualityBeam) palette.accentText else palette.inkSoft,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(4.dp))
-            IconButton(
-                onClick = onToggleTheme,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(palette.glassInset)
-                    .border(1.dp, palette.glassBorder, CircleShape)
+            Spacer(Modifier.width(6.dp))
+            HeaderIconCircle(
+                selected = false,
+                onClick = onToggleTheme
             ) {
                 Icon(
                     imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                     contentDescription = "Сменить тему",
                     tint = palette.inkSoft,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -747,5 +736,30 @@ private fun DockSecondaryButton(
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
         Spacer(Modifier.height(2.dp))
         Text(label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun HeaderIconCircle(
+    selected: Boolean,
+    accentBorder: Boolean = false,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(if (selected) palette.accentSoft else palette.glassInset)
+            .border(
+                1.dp,
+                if (accentBorder) palette.accent else palette.glassBorder,
+                CircleShape
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
     }
 }

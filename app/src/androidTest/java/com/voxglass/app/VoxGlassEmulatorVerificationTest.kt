@@ -302,15 +302,38 @@ class VoxGlassEmulatorVerificationTest {
             Thread.sleep(700L)
             snap("15_overlay_perline_subtitles_portrait.png")
 
-            // Pure transparent (0% background, drop-shadow only)
+            // Pure transparent (0% background, drop-shadow only) with fresh live timestamp
+            val transparentNow = System.currentTimeMillis()
             app.appSettingsStore.update { it.copy(subtitleBgAlpha = 0.0f) }
+            app.liveSessionController.applyTestPreviewState {
+                it.copy(subtitleLines = portraitLines, subtitleLastActivityMs = transparentNow)
+            }
             Thread.sleep(600L)
             snap("16_overlay_subtitles_pure_transparent.png")
 
-            // Landscape movie mode check
+            // Clean fade-out check (expired timestamp -> zero ghost buffer)
+            app.liveSessionController.applyTestPreviewState {
+                it.copy(subtitleLastActivityMs = 1L)
+            }
+            Thread.sleep(900L)
+            snap("16b_overlay_subtitles_faded_clean.png")
+
+            // Landscape movie mode check — bring MainActivity forward so Android allows real landscape rotation
+            val rotateIntent = android.content.Intent(context, MainActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            }
+            context.startActivity(rotateIntent)
+            Thread.sleep(600L)
             app.appSettingsStore.update { it.copy(subtitleBgAlpha = 0.74f) }
             uiDevice.setOrientationLeft()
-            Thread.sleep(1000L)
+            val deadlineMs = System.currentTimeMillis() + 3_000L
+            while (uiDevice.displayWidth <= uiDevice.displayHeight && System.currentTimeMillis() < deadlineMs) {
+                Thread.sleep(200L)
+            }
+            assertTrue(
+                "Expected landscape rotation (width > height), got ${uiDevice.displayWidth}x${uiDevice.displayHeight}",
+                uiDevice.displayWidth > uiDevice.displayHeight
+            )
             val landNow = System.currentTimeMillis()
             val landLines = SubtitleCaptionBuffer.build(
                 committedWords = listOf(
@@ -339,8 +362,8 @@ class VoxGlassEmulatorVerificationTest {
             OverlayService.stop(context)
             Thread.sleep(400L)
         }
-        // Check we captured all core screens
-        assertTrue("Expected at least 12 screenshots", (shotsDir.listFiles()?.count { it.name.endsWith(".png") } ?: 0) >= 12)
+        // Check we captured all 18 core screenshots (01..17 + 16b)
+        assertTrue("Expected at least 18 screenshots", (shotsDir.listFiles()?.count { it.name.endsWith(".png") } ?: 0) >= 18)
         // Also ensure zero test-only preview data left in repo
         app.transcriptRepository.delete(sampleRecord.id)
         app.hotwordsStore.removeAutoReplace("тайни аср")

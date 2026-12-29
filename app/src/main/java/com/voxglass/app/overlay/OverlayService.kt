@@ -117,6 +117,9 @@ class OverlayService : Service() {
                 app.liveSessionController.state.collect { st ->
                     if (st.subtitlesVisible) {
                         ensureSubtitlesWindow()
+                        if (st.subtitleLines.isNotEmpty() || (st.isRecording && st.isDetectingLang) || st.rejection != null) {
+                            subtitlesView?.visibility = View.VISIBLE
+                        }
                     } else {
                         removeSubtitlesWindow()
                     }
@@ -340,6 +343,15 @@ class OverlayService : Service() {
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
+    private fun maxTouchThroughAlpha(): Float {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val im = getSystemService(android.hardware.input.InputManager::class.java)
+            (im?.maximumObscuringOpacityForTouch ?: 0.80f).coerceIn(0.50f, 0.80f)
+        } else {
+            0.80f
+        }
+    }
+
     private fun ensureSubtitlesWindow() {
         if (subtitlesView != null) return
         val locked = app.appSettingsStore.settings.value.subtitleTouchLocked
@@ -360,11 +372,13 @@ class OverlayService : Service() {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = dpToPx(if (screenWidthPx > screenHeightPx) 28 else 86)
+            alpha = maxTouchThroughAlpha()
         }
         subtitlesParams = params
 
         val owner = OverlayLifecycleOwner()
         val view = ComposeView(this).apply {
+            visibility = View.INVISIBLE
             setContent {
                 val st by app.liveSessionController.state.collectAsState()
                 val settings by app.appSettingsStore.settings.collectAsState()
@@ -376,6 +390,9 @@ class OverlayService : Service() {
                             subtitlesHasVisibleContent = visible
                             updateSubtitlesTouchability()
                         }
+                    },
+                    onRenderedVisibleChanged = { rendered ->
+                        subtitlesView?.visibility = if (rendered) View.VISIBLE else View.INVISIBLE
                     },
                     onVerticalDrag = { dy -> moveSubtitlesBy(dy) },
                     onCycleLang = { app.liveSessionController.cycleLangMode() },
@@ -463,8 +480,10 @@ class OverlayService : Service() {
         } else {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
-        if (nextFlags != params.flags) {
+        val nextAlpha = if (passThrough) maxTouchThroughAlpha() else 1.0f
+        if (nextFlags != params.flags || kotlin.math.abs(nextAlpha - params.alpha) > 0.001f) {
             params.flags = nextFlags
+            params.alpha = nextAlpha
             runCatching { windowManager.updateViewLayout(view, params) }
         }
     }

@@ -104,6 +104,7 @@ fun HotwordsSheet(
         containerColor = palette.sheetBg,
         contentColor = palette.ink
     ) {
+        com.voxglass.app.ui.components.SyncModalSheetSystemBars(isDarkTheme = palette.isDark)
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -376,6 +376,7 @@ fun SubtitlesOverlayContent(
     state: LiveSessionState,
     settings: AppSettings,
     onHasVisibleContentChanged: (Boolean) -> Unit = {},
+    onRenderedVisibleChanged: (Boolean) -> Unit = {},
     onVerticalDrag: (dy: Float) -> Unit,
     onCycleLang: () -> Unit,
     onCycleFontSize: () -> Unit,
@@ -386,6 +387,10 @@ fun SubtitlesOverlayContent(
 ) {
     var showToolbar by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var cachedLiveLines by remember { mutableStateOf(state.subtitleLines) }
+    if (state.subtitleLines.isNotEmpty()) {
+        cachedLiveLines = state.subtitleLines
+    }
     val maxPillWidth = (LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(220).dp
 
     LaunchedEffect(state.subtitleLastActivityMs, state.subtitleLines.isNotEmpty(), state.isRecording, state.isDetectingLang, state.rejection) {
@@ -421,8 +426,13 @@ fun SubtitlesOverlayContent(
         animationSpec = tween(durationMillis = if (targetAlpha > 0f) 160 else 360),
         label = "subFade"
     )
+    val isRenderedVisible = hasVisibleContent || containerAlpha > 0.01f
+    LaunchedEffect(isRenderedVisible) {
+        onRenderedVisibleChanged(isRenderedVisible)
+    }
 
-    if (!hasVisibleContent && containerAlpha <= 0.01f) {
+    if (!isRenderedVisible) {
+        Box(modifier = Modifier.size(1.dp).background(Color.Transparent))
         return
     }
 
@@ -530,8 +540,9 @@ fun SubtitlesOverlayContent(
 
         // Individual per-line subtitle pills tightly wrapped to each line's own text width!
         when {
-            hasLiveLines -> {
-                state.subtitleLines.forEach { line ->
+            hasLiveLines || (cachedLiveLines.isNotEmpty() && !showDetectingHint && !showRejectedHint && !showIdleHint) -> {
+                val linesToRender = if (hasLiveLines) state.subtitleLines else cachedLiveLines
+                linesToRender.forEach { line ->
                     val annotated = buildAnnotatedString {
                         if (line.stableText.isNotEmpty()) {
                             withStyle(SpanStyle(color = OverlayIceWhite)) {

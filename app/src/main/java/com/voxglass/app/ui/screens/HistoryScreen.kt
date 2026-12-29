@@ -235,9 +235,13 @@ private fun HistoryRecordCard(
     onDelete: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val preview = remember(record.words) { joinWordsPlain(record.words).take(140) }
+    val preview = remember(record.words) {
+        joinWordsPlain(record.words).replace(Regex("\\s+"), " ").trim().take(160)
+    }
     val dateStr = remember(record.createdAtMillis) {
-        SimpleDateFormat("dd MMM, HH:mm", Locale.forLanguageTag("ru")).format(Date(record.createdAtMillis))
+        SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("ru"))
+            .format(Date(record.createdAtMillis))
+            .replace(".", "")
     }
 
     GlassCard(
@@ -266,7 +270,9 @@ private fun HistoryRecordCard(
                         text = "${record.source.label} · ${record.language.uppercase()} · ${formatDuration(record.durationSec)} · $dateStr",
                         color = palette.inkMuted,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(onClick = onToggleFavorite, modifier = Modifier.size(32.dp)) {

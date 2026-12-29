@@ -58,6 +58,7 @@ fun QualitySettingsSheet(
         containerColor = palette.sheetBg,
         contentColor = palette.ink
     ) {
+        com.voxglass.app.ui.components.SyncModalSheetSystemBars(isDarkTheme = palette.isDark)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -81,8 +82,8 @@ fun QualitySettingsSheet(
                 onCheckedChange = { checked -> onUpdateSettings { it.copy(highQualityBeam = checked) } }
             )
             SettingsSwitchRow(
-                title = "Умный голос DSP (85 Гц + кино Mid-Side)",
-                subtitle = "Срезает гул/басы, вытягивает шёпот, мягко приглушает стерео-музыку при захвате видео.",
+                title = "Умный голос DSP (85 Гц · кино)",
+                subtitle = "Срезает гул/басы, вытягивает шёпот, Mid-Side приглушает стерео-музыку в видео.",
                 checked = settings.dspEnabled,
                 onCheckedChange = { checked -> onUpdateSettings { it.copy(dspEnabled = checked) } }
             )
