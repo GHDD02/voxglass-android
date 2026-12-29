@@ -11,6 +11,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -43,6 +44,7 @@ import com.voxglass.app.data.ExportFormat
 import com.voxglass.app.data.ExportFormatter
 import com.voxglass.app.data.TranscriptSource
 import com.voxglass.app.engine.ModelInstallState
+import com.voxglass.app.overlay.OverlayService
 import com.voxglass.app.ui.MainViewModel
 import com.voxglass.app.ui.components.AppTab
 import com.voxglass.app.ui.components.AuroraGlassBackground
@@ -50,6 +52,7 @@ import com.voxglass.app.ui.components.GlassBottomNav
 import com.voxglass.app.ui.components.ModelInstallScreen
 import com.voxglass.app.ui.dialogs.ExportSheet
 import com.voxglass.app.ui.dialogs.HotwordsSheet
+import com.voxglass.app.ui.dialogs.QualitySettingsSheet
 import com.voxglass.app.ui.screens.FilesScreen
 import com.voxglass.app.ui.screens.HistoryScreen
 import com.voxglass.app.ui.screens.StreamScreen
@@ -68,6 +71,35 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             var pendingExportContent by remember { mutableStateOf<Pair<String, ExportFormat>?>(null) }
+
+            val overlayPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) {
+                if (Settings.canDrawOverlays(this@MainActivity)) {
+                    OverlayService.start(this@MainActivity, openSubtitles = true)
+                    viewModel.showToast("Плавающий режим запущен")
+                } else {
+                    viewModel.showToast("Нужно разрешение «Поверх других окон»")
+                }
+            }
+
+            fun toggleOverlayMode() {
+                if (state.overlayRunning) {
+                    OverlayService.stop(this@MainActivity)
+                    viewModel.showToast("Плавающий режим скрыт")
+                    return
+                }
+                if (Settings.canDrawOverlays(this@MainActivity)) {
+                    OverlayService.start(this@MainActivity, openSubtitles = true)
+                    viewModel.showToast("Плавающий режим запущен")
+                } else {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    overlayPermissionLauncher.launch(intent)
+                }
+            }
 
             val mediaProjectionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.StartActivityForResult()
@@ -200,7 +232,12 @@ class MainActivity : ComponentActivity() {
                                         AppTab.STREAM -> StreamScreen(
                                             isDarkTheme = state.isDarkTheme,
                                             onToggleTheme = viewModel::toggleTheme,
-                                            hotwordsCount = state.hotwords.size,
+                                            overlayRunning = state.overlayRunning,
+                                            onToggleOverlay = ::toggleOverlayMode,
+                                            highQualityBeam = state.settings.highQualityBeam,
+                                            dspEnabled = state.settings.dspEnabled,
+                                            onOpenQualitySettings = viewModel::openQualitySheet,
+                                            hotwordsCount = state.contextProfile.activeRuleCount(),
                                             onOpenHotwords = viewModel::openHotwordsSheet,
                                             selectedSource = state.selectedSource,
                                             onSelectSource = viewModel::selectSource,
@@ -292,11 +329,26 @@ class MainActivity : ComponentActivity() {
 
                         if (state.showHotwordsSheet) {
                             HotwordsSheet(
-                                hotwords = state.hotwords,
-                                onAdd = viewModel::addHotword,
-                                onRemove = viewModel::removeHotword,
-                                onClear = viewModel::clearHotwords,
+                                profile = state.contextProfile,
+                                onUpdateTitle = viewModel::setContextTitle,
+                                onUpdateDescription = viewModel::setContextDescription,
+                                onAddHotword = viewModel::addHotword,
+                                onRemoveHotword = viewModel::removeHotword,
+                                onClearHotwords = viewModel::clearHotwords,
+                                onAddAutoReplace = viewModel::addAutoReplace,
+                                onRemoveAutoReplace = viewModel::removeAutoReplace,
+                                onClearAutoReplaces = viewModel::clearAutoReplaces,
                                 onDismiss = viewModel::closeHotwordsSheet
+                            )
+                        }
+
+                        if (state.showQualitySheet) {
+                            QualitySettingsSheet(
+                                settings = state.settings,
+                                overlayRunning = state.overlayRunning,
+                                onUpdateSettings = viewModel::updateSettings,
+                                onToggleOverlay = ::toggleOverlayMode,
+                                onDismiss = viewModel::closeQualitySheet
                             )
                         }
 

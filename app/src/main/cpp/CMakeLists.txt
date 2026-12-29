@@ -18,6 +18,7 @@ set_target_properties(tinyasr_prebuilt PROPERTIES
 add_library(tinyasr_jni SHARED
     tinyasr_jni.c
     language_gate.c
+    audio_dsp.c
 )
 
 target_include_directories(tinyasr_jni PRIVATE

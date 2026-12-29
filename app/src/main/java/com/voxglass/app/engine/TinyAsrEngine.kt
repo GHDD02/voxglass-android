@@ -2,6 +2,7 @@ package com.voxglass.app.engine
 
 import android.content.Context
 import android.net.Uri
+import com.voxglass.app.data.ContextProfile
 import com.voxglass.app.data.LanguageMode
 import com.voxglass.app.data.TranscriptWord
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -12,6 +13,7 @@ import kotlin.math.min
 
 sealed interface LiveAsrUpdate {
     data class LanguageConfirmed(val lang: String, val confidence: Float) : LiveAsrUpdate
+    data object SessionRolled : LiveAsrUpdate
     data class Events(val events: List<AsrEvent>) : LiveAsrUpdate
     data class UnsupportedLanguage(val detectedLang: String, val pRu: Float, val pEn: Float) : LiveAsrUpdate
     data object NoSpeech : LiveAsrUpdate
@@ -31,6 +33,8 @@ sealed interface FileAsrUpdate {
 /**
  * Owns the native TinyASR + TinyLID handles on a single dedicated thread pinned to big CPU cores.
  * Enforces strict Russian/English-only language gating before launching ASR.
+ * Supports configurable beam width (4/8), 3-tier context biasing, live RU/EN switching,
+ * and cinema soundtrack pause tolerance.
  */
 class TinyAsrEngine {
     private val dispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { r ->
@@ -50,7 +54,9 @@ class TinyAsrEngine {
     private var liveState: LiveGateState = LiveGateState.IDLE
     private var liveLang: String = ""
     private var liveMode: LanguageMode = LanguageMode.AUTO
-    private var liveHotwords: String? = null
+    private var liveContext: ContextProfile = ContextProfile()
+    private var liveBeam: Int = 4
+    private var liveCinemaMode: Boolean = true
     private val preBuffer = FloatAccumulator(maxSamples = 16_000 * 30)
     private var samplesSinceLastCheck: Int = 0
 
@@ -83,13 +89,17 @@ class TinyAsrEngine {
 
     suspend fun beginLiveSession(
         mode: LanguageMode,
-        hotwordsCaption: String?
+        profile: ContextProfile,
+        beam: Int = 4,
+        cinemaMode: Boolean = true
     ) = withContext(dispatcher) {
         releaseLiveSessionLocked()
         liveState = LiveGateState.BUFFERING_FOR_LID
         liveMode = mode
         liveLang = ""
-        liveHotwords = hotwordsCaption?.takeIf { it.isNotBlank() }
+        liveContext = profile
+        liveBeam = beam.coerceIn(1, 12)
+        liveCinemaMode = cinemaMode
         preBuffer.clear()
         samplesSinceLastCheck = 0
     }
@@ -122,12 +132,62 @@ class TinyAsrEngine {
         }
     }
 
-    suspend fun updateLiveHotwords(hotwordsCaption: String?) = withContext(dispatcher) {
-        val clean = hotwordsCaption?.takeIf { it.isNotBlank() }
-        liveHotwords = clean
+    suspend fun updateLiveContext(profile: ContextProfile) = withContext(dispatcher) {
+        liveContext = profile
         val s = liveSessionHandle
         if (s != 0L) {
-            NativeBridge.nativeSessionSetContext(s, null, null, clean, 1.5f)
+            applySessionContext(s, profile, liveBeam)
+        }
+    }
+
+    suspend fun switchLiveLanguage(newMode: LanguageMode): List<LiveAsrUpdate> = withContext(dispatcher) {
+        liveMode = newMode
+        if (modelHandle == 0L) return@withContext emptyList()
+
+        when (liveState) {
+            LiveGateState.IDLE -> emptyList()
+
+            LiveGateState.REJECTED, LiveGateState.BUFFERING_FOR_LID -> {
+                liveState = LiveGateState.BUFFERING_FOR_LID
+                liveLang = ""
+                preBuffer.clear()
+                samplesSinceLastCheck = 0
+                emptyList()
+            }
+
+            LiveGateState.STREAMING -> {
+                if (newMode == LanguageMode.AUTO || newMode.code == liveLang) {
+                    return@withContext emptyList()
+                }
+                val out = mutableListOf<LiveAsrUpdate>()
+                val old = liveSessionHandle
+                if (old != 0L) {
+                    val rawFinish = NativeBridge.nativeSessionFinish(old)
+                    val finalEvents = runCatching { AsrJsonParser.parseEvents(rawFinish) }.getOrDefault(emptyList())
+                    if (finalEvents.isNotEmpty()) {
+                        out.add(LiveAsrUpdate.Events(finalEvents))
+                    }
+                    NativeBridge.nativeSessionFree(old)
+                    liveSessionHandle = 0L
+                }
+
+                val targetLang = newMode.code
+                val next = NativeBridge.nativeSessionNew(modelHandle, targetLang, liveBeam, lowCpu = 0)
+                if (next == 0L) {
+                    liveState = LiveGateState.BUFFERING_FOR_LID
+                    liveLang = ""
+                    out.add(LiveAsrUpdate.Error("Не удалось переключить язык сессии"))
+                    return@withContext out
+                }
+                liveSessionHandle = next
+                liveLang = targetLang
+                if (liveContext.hasContextBias()) {
+                    applySessionContext(next, liveContext, liveBeam)
+                }
+                out.add(LiveAsrUpdate.SessionRolled)
+                out.add(LiveAsrUpdate.LanguageConfirmed(targetLang, 1.0f))
+                out
+            }
         }
     }
 
@@ -166,6 +226,28 @@ class TinyAsrEngine {
         releaseLiveSessionLocked()
     }
 
+    private fun applySessionContext(sessionHandle: Long, profile: ContextProfile, beam: Int) {
+        val score = if (beam >= 8) 1.45f else 1.35f
+        NativeBridge.nativeSessionSetContext(
+            sessionHandle = sessionHandle,
+            title = profile.title.takeIf { it.isNotBlank() },
+            description = profile.description.takeIf { it.isNotBlank() },
+            caption = profile.captionString(),
+            score = score
+        )
+    }
+
+    private fun applyFileContext(fileHandle: Long, profile: ContextProfile, beam: Int) {
+        val score = if (beam >= 8) 1.45f else 1.35f
+        NativeBridge.nativeFileSetContext(
+            fileHandle = fileHandle,
+            title = profile.title.takeIf { it.isNotBlank() },
+            description = profile.description.takeIf { it.isNotBlank() },
+            caption = profile.captionString(),
+            score = score
+        )
+    }
+
     private fun runLiveLanguageGateAndMaybeStart(
         exact: Boolean = false,
         isFinal: Boolean = false
@@ -184,10 +266,11 @@ class TinyAsrEngine {
             return listOf(LiveAsrUpdate.Error("Ошибка проверки языка: ${it.message}"))
         }
 
+        val tailKeepSamples = if (liveCinemaMode) 16_000 * 20 else 16_000 * 16
+
         return when (result.status) {
             GateStatus.NEED_MORE_SPEECH -> {
-                // Keep buffering (cap tail at 16s during long silence) without rejecting early
-                preBuffer.keepTail(16_000 * 16)
+                preBuffer.keepTail(tailKeepSamples)
                 emptyList()
             }
 
@@ -196,7 +279,7 @@ class TinyAsrEngine {
                     liveState = LiveGateState.REJECTED
                     listOf(LiveAsrUpdate.NoSpeech)
                 } else {
-                    preBuffer.keepTail(16_000 * 16)
+                    preBuffer.keepTail(tailKeepSamples)
                     emptyList()
                 }
             }
@@ -215,7 +298,7 @@ class TinyAsrEngine {
 
             GateStatus.OK -> {
                 val chosenLang = result.lang.ifEmpty { "ru" }
-                val s = NativeBridge.nativeSessionNew(modelHandle, chosenLang, beam = 4, lowCpu = 0)
+                val s = NativeBridge.nativeSessionNew(modelHandle, chosenLang, beam = liveBeam, lowCpu = 0)
                 if (s == 0L) {
                     liveState = LiveGateState.REJECTED
                     return listOf(LiveAsrUpdate.Error("Не удалось создать сессию распознавания"))
@@ -223,8 +306,8 @@ class TinyAsrEngine {
                 liveSessionHandle = s
                 liveLang = chosenLang
                 liveState = LiveGateState.STREAMING
-                liveHotwords?.let {
-                    NativeBridge.nativeSessionSetContext(s, null, null, it, 1.5f)
+                if (liveContext.hasContextBias()) {
+                    applySessionContext(s, liveContext, liveBeam)
                 }
                 val updates = mutableListOf<LiveAsrUpdate>(
                     LiveAsrUpdate.LanguageConfirmed(
@@ -270,7 +353,9 @@ class TinyAsrEngine {
         context: Context,
         uri: Uri,
         mode: LanguageMode,
-        hotwordsCaption: String?,
+        profile: ContextProfile,
+        beam: Int = 4,
+        dspEnabled: Boolean = true,
         onUpdate: suspend (FileAsrUpdate) -> Unit
     ) {
         if (modelHandle == 0L) {
@@ -278,14 +363,21 @@ class TinyAsrEngine {
             return
         }
 
+        val clampedBeam = beam.coerceIn(1, 12)
         val lidBuffer = FloatAccumulator(maxSamples = 16_000 * 30)
         val waveformBins = WaveformCollector(targetBars = 96)
         var detectedDurationSec = 0f
         var fileHandle = 0L
+        var dspHandle = 0L
         var chosenLang = ""
         var rejected = false
 
         try {
+            if (dspEnabled) {
+                dspHandle = withContext(dispatcher) {
+                    runCatching { NativeBridge.nativeDspCreate() }.getOrDefault(0L)
+                }
+            }
             onUpdate(FileAsrUpdate.Progress(0.02f, "Декодирование аудио..."))
 
             val decodedInfo = AudioDecoder.decodeTo16kMono(
@@ -294,7 +386,17 @@ class TinyAsrEngine {
                 onInfo = { info ->
                     detectedDurationSec = info.durationSec
                 }
-            ) { chunk, decodeProgress ->
+            ) { rawChunk, decodeProgress ->
+                val chunk = if (dspHandle != 0L && rawChunk.isNotEmpty()) {
+                    withContext(dispatcher) {
+                        val copy = rawChunk.copyOf()
+                        NativeBridge.nativeDspProcessMono(dspHandle, copy, 0, copy.size, cinemaMode = false)
+                        copy
+                    }
+                } else {
+                    rawChunk
+                }
+
                 waveformBins.add(chunk)
                 if (rejected) return@decodeTo16kMono
 
@@ -327,7 +429,7 @@ class TinyAsrEngine {
                                 onUpdate(FileAsrUpdate.Progress(0.10f, "Распознавание (${chosenLang.uppercase()})..."))
                                 val initial = lidBuffer.snapshot()
                                 lidBuffer.clear()
-                                fileHandle = startFileAndPush(chosenLang, hotwordsCaption, initial) { words ->
+                                fileHandle = startFileAndPush(chosenLang, profile, clampedBeam, initial) { words ->
                                     onUpdate(FileAsrUpdate.WordsChunk(words, decodeProgress.coerceIn(0.1f, 0.96f)))
                                 }
                             }
@@ -348,7 +450,6 @@ class TinyAsrEngine {
 
             if (rejected) return
 
-            // Short file (< 30s): run strict language gate once on the whole recording
             if (fileHandle == 0L) {
                 if (lidBuffer.size == 0) {
                     onUpdate(FileAsrUpdate.NoSpeech)
@@ -378,7 +479,7 @@ class TinyAsrEngine {
                         onUpdate(FileAsrUpdate.Progress(0.35f, "Распознавание (${chosenLang.uppercase()})..."))
                         val initial = lidBuffer.snapshot()
                         lidBuffer.clear()
-                        fileHandle = startFileAndPush(chosenLang, hotwordsCaption, initial) { words ->
+                        fileHandle = startFileAndPush(chosenLang, profile, clampedBeam, initial) { words ->
                             onUpdate(FileAsrUpdate.WordsChunk(words, 0.72f))
                         }
                     }
@@ -414,9 +515,11 @@ class TinyAsrEngine {
             onUpdate(FileAsrUpdate.Error(t.message ?: "Ошибка обработки файла"))
         } finally {
             val h = fileHandle
-            if (h != 0L) {
+            val d = dspHandle
+            if (h != 0L || d != 0L) {
                 withContext(dispatcher) {
-                    NativeBridge.nativeFileFree(h)
+                    if (h != 0L) NativeBridge.nativeFileFree(h)
+                    if (d != 0L) NativeBridge.nativeDspFree(d)
                 }
             }
         }
@@ -440,16 +543,16 @@ class TinyAsrEngine {
 
     private suspend fun startFileAndPush(
         lang: String,
-        hotwords: String?,
+        profile: ContextProfile,
+        beam: Int,
         initialPcm: FloatArray,
         onWords: suspend (List<TranscriptWord>) -> Unit
     ): Long {
         val (handle, words) = withContext(dispatcher) {
-            val h = NativeBridge.nativeFileNew(modelHandle, lang, beam = 4)
+            val h = NativeBridge.nativeFileNew(modelHandle, lang, beam = beam)
             if (h == 0L) return@withContext 0L to emptyList<TranscriptWord>()
-            val cleanHotwords = hotwords?.takeIf { it.isNotBlank() }
-            if (cleanHotwords != null) {
-                NativeBridge.nativeFileSetContext(h, null, null, cleanHotwords, 1.5f)
+            if (profile.hasContextBias()) {
+                applyFileContext(h, profile, beam)
             }
             NativeBridge.nativeFilePush(h, initialPcm, 0, initialPcm.size)
             val collected = mutableListOf<TranscriptWord>()

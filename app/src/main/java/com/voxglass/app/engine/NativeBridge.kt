@@ -200,4 +200,25 @@ object NativeBridge {
     external fun nativeFileProgress(fileHandle: Long): Float
 
     external fun nativeFileFree(fileHandle: Long)
+
+    external fun nativeDspCreate(): Long
+
+    external fun nativeDspReset(dspHandle: Long)
+
+    external fun nativeDspProcessMono(
+        dspHandle: Long,
+        pcm: FloatArray,
+        offset: Int,
+        length: Int,
+        cinemaMode: Boolean
+    )
+
+    external fun nativeDspStereoToMonoCinema(
+        dspHandle: Long,
+        stereo: FloatArray,
+        frames: Int,
+        sampleRate: Int
+    ): FloatArray
+
+    external fun nativeDspFree(dspHandle: Long)
 }

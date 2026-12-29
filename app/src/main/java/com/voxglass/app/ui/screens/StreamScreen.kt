@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -86,6 +88,11 @@ import kotlinx.coroutines.launch
 fun StreamScreen(
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
+    overlayRunning: Boolean,
+    onToggleOverlay: () -> Unit,
+    highQualityBeam: Boolean,
+    dspEnabled: Boolean,
+    onOpenQualitySettings: () -> Unit,
     hotwordsCount: Int,
     onOpenHotwords: () -> Unit,
     selectedSource: TranscriptSource,
@@ -197,11 +204,31 @@ fun StreamScreen(
                 }
             }
 
+            IconButton(
+                onClick = onToggleOverlay,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (overlayRunning) palette.accentSoft else palette.glassInset)
+                    .border(
+                        1.dp,
+                        if (overlayRunning) palette.accent else palette.glassBorder,
+                        CircleShape
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Subtitles,
+                    contentDescription = "Плавающая кнопка и субтитры",
+                    tint = if (overlayRunning) palette.accentText else palette.inkSoft,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(Modifier.width(5.dp))
             GlassPill(selected = hotwordsCount > 0, onClick = onOpenHotwords) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.AutoMirrored.Rounded.MenuBook,
-                        contentDescription = "Словарь подсказок",
+                        contentDescription = "Контекст и автозамены",
                         tint = if (hotwordsCount > 0) palette.accentText else palette.inkSoft,
                         modifier = Modifier.size(15.dp)
                     )
@@ -216,7 +243,23 @@ fun StreamScreen(
                     }
                 }
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
+            IconButton(
+                onClick = onOpenQualitySettings,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (highQualityBeam) palette.accentSoft else palette.glassInset)
+                    .border(1.dp, palette.glassBorder, CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "Качество и настройки",
+                    tint = if (highQualityBeam) palette.accentText else palette.inkSoft,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(Modifier.width(5.dp))
             IconButton(
                 onClick = onToggleTheme,
                 modifier = Modifier
@@ -267,14 +310,12 @@ fun StreamScreen(
             GlassPill(
                 selected = false,
                 onClick = {
-                    if (!isRecording) {
-                        val next = when (selectedLangMode) {
-                            LanguageMode.AUTO -> LanguageMode.RU
-                            LanguageMode.RU -> LanguageMode.EN
-                            LanguageMode.EN -> LanguageMode.AUTO
-                        }
-                        onSelectLangMode(next)
+                    val next = when (selectedLangMode) {
+                        LanguageMode.AUTO -> LanguageMode.RU
+                        LanguageMode.RU -> LanguageMode.EN
+                        LanguageMode.EN -> LanguageMode.AUTO
                     }
+                    onSelectLangMode(next)
                 }
             ) {
                 Text(
@@ -336,7 +377,11 @@ fun StreamScreen(
                         )
                     }
                     Text(
-                        text = if (isRecording) "beam=4 · 16 кГц" else "Только RU и EN",
+                        text = if (isRecording) {
+                            "beam=${if (highQualityBeam) 8 else 4}${if (dspEnabled) " · DSP" else ""} · 16 кГц"
+                        } else {
+                            "Только RU и EN${if (highQualityBeam) " · beam=8" else ""}"
+                        },
                         color = palette.inkMuted,
                         fontSize = 11.sp
                     )

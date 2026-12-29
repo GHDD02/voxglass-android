@@ -18,6 +18,7 @@
 #define LOGI(...) do { } while (0)
 #endif
 
+#include "audio_dsp.h"
 #include "language_gate.h"
 #include "tinyasr.h"
 #include "tinylid.h"
@@ -786,3 +787,118 @@ Java_com_voxglass_app_engine_NativeBridge_nativeFileFree(
         tinyasr_file_free(f);
     }
 }
+
+JNIEXPORT jlong JNICALL
+Java_com_voxglass_app_engine_NativeBridge_nativeDspCreate(
+    JNIEnv *env,
+    jobject thiz
+) {
+    (void)env;
+    (void)thiz;
+    return (jlong)(intptr_t)voxglass_dsp_create();
+}
+
+JNIEXPORT void JNICALL
+Java_com_voxglass_app_engine_NativeBridge_nativeDspReset(
+    JNIEnv *env,
+    jobject thiz,
+    jlong dsp_handle
+) {
+    (void)env;
+    (void)thiz;
+    VoxGlassDspState *st = (VoxGlassDspState *)(intptr_t)dsp_handle;
+    if (st) {
+        voxglass_dsp_reset(st);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_voxglass_app_engine_NativeBridge_nativeDspProcessMono(
+    JNIEnv *env,
+    jobject thiz,
+    jlong dsp_handle,
+    jfloatArray pcm_j,
+    jint offset,
+    jint length,
+    jboolean cinema_mode
+) {
+    (void)thiz;
+    VoxGlassDspState *st = (VoxGlassDspState *)(intptr_t)dsp_handle;
+    if (!st || !pcm_j) {
+        return;
+    }
+    size_t n = 0;
+    float *buf = copy_pcm_slice(env, pcm_j, offset, length, &n);
+    if (!buf || n == 0) {
+        free(buf);
+        return;
+    }
+    voxglass_dsp_process_mono(st, buf, n, cinema_mode ? 1 : 0);
+    (*env)->SetFloatArrayRegion(env, pcm_j, offset, (jsize)n, buf);
+    free(buf);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_voxglass_app_engine_NativeBridge_nativeDspStereoToMonoCinema(
+    JNIEnv *env,
+    jobject thiz,
+    jlong dsp_handle,
+    jfloatArray stereo_j,
+    jint frames,
+    jint sample_rate
+) {
+    (void)thiz;
+    if (!stereo_j || frames <= 0) {
+        return (*env)->NewFloatArray(env, 0);
+    }
+    jsize total = (*env)->GetArrayLength(env, stereo_j);
+    if (frames > total / 2) {
+        return (*env)->NewFloatArray(env, 0);
+    }
+    size_t stereo_len = 0;
+    float *stereo = copy_pcm_slice(env, stereo_j, 0, frames * 2, &stereo_len);
+    if (!stereo || stereo_len < (size_t)frames * 2u) {
+        free(stereo);
+        return (*env)->NewFloatArray(env, 0);
+    }
+    float *mono = (float *)malloc((size_t)frames * sizeof(float));
+    if (!mono) {
+        free(stereo);
+        return (*env)->NewFloatArray(env, 0);
+    }
+    VoxGlassDspState *st = (VoxGlassDspState *)(intptr_t)dsp_handle;
+    if (st) {
+        voxglass_dsp_stereo_cinema_to_mono(st, stereo, mono, (size_t)frames, (int)sample_rate);
+    } else {
+        for (jint i = 0; i < frames; i++) {
+            float v = 0.5f * (stereo[2 * i] + stereo[2 * i + 1]);
+            if (!isfinite(v)) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            else if (v < -1.0f) v = -1.0f;
+            mono[i] = v;
+        }
+    }
+    free(stereo);
+
+    jfloatArray out = (*env)->NewFloatArray(env, frames);
+    if (out) {
+        (*env)->SetFloatArrayRegion(env, out, 0, frames, mono);
+    }
+    free(mono);
+    return out;
+}
+
+JNIEXPORT void JNICALL
+Java_com_voxglass_app_engine_NativeBridge_nativeDspFree(
+    JNIEnv *env,
+    jobject thiz,
+    jlong dsp_handle
+) {
+    (void)env;
+    (void)thiz;
+    VoxGlassDspState *st = (VoxGlassDspState *)(intptr_t)dsp_handle;
+    if (st) {
+        voxglass_dsp_free(st);
+    }
+}
+

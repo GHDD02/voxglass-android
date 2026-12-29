@@ -3,7 +3,10 @@
     <string name="app_name">VoxGlass</string>
     <string name="notif_channel_capture">Распознавание речи</string>
     <string name="notif_channel_capture_desc">Показывает статус активной записи и транскрибации</string>
+    <string name="notif_channel_overlay">Плавающая кнопка и субтитры</string>
+    <string name="notif_channel_overlay_desc">Удерживает прозрачные построчные субтитры поверх видео</string>
     <string name="notif_pause">Пауза</string>
     <string name="notif_resume">Продолжить</string>
     <string name="notif_stop">Готово</string>
+    <string name="notif_hide_overlay">Скрыть</string>
 </resources>

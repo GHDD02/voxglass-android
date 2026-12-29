@@ -1,8 +1,10 @@
 package com.voxglass.app
 
 import android.app.Application
+import com.voxglass.app.data.AppSettingsStore
 import com.voxglass.app.data.HotwordsStore
 import com.voxglass.app.data.TranscriptRepository
+import com.voxglass.app.engine.LiveSessionController
 import com.voxglass.app.engine.ModelInstaller
 import com.voxglass.app.engine.TinyAsrEngine
 
@@ -15,6 +17,10 @@ class VoxGlassApplication : Application() {
         private set
     lateinit var hotwordsStore: HotwordsStore
         private set
+    lateinit var appSettingsStore: AppSettingsStore
+        private set
+    lateinit var liveSessionController: LiveSessionController
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -22,5 +28,14 @@ class VoxGlassApplication : Application() {
         asrEngine = TinyAsrEngine()
         transcriptRepository = TranscriptRepository(filesDir)
         hotwordsStore = HotwordsStore(filesDir)
+        appSettingsStore = AppSettingsStore(filesDir)
+        liveSessionController = LiveSessionController(
+            appContext = this,
+            installer = modelInstaller,
+            engine = asrEngine,
+            repo = transcriptRepository,
+            hotwordsStore = hotwordsStore,
+            settingsStore = appSettingsStore
+        )
     }
 }

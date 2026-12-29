@@ -17,6 +17,7 @@ import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -44,6 +45,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 data class CaptureChunk(
@@ -61,18 +63,27 @@ data class CaptureStatus(
     val error: String? = null
 )
 
+private data class CaptureAudioConfig(
+    val record: AudioRecord?,
+    val isFloat: Boolean,
+    val sampleRate: Int,
+    val channels: Int
+)
+
 /**
  * Android 14/15 compliant foreground capture service supporting Microphone and System Audio
  * (AudioPlaybackCapture via MediaProjection on API 29+).
- * Prefers PCM_16BIT + MIC source (reliable hardware gain across OEM phones) with clean fallback
- * to VOICE_RECOGNITION and 48 kHz / 44.1 kHz resampled to 16 kHz, plus gentle live soft-AGC.
+ * Includes optional hardware NoiseSuppressor (MIC), stereo Mid-Side cinema dialogue extraction
+ * (SYSTEM), and real-time native C DSP (85 Hz HPF + soft compressor + tanh limiter).
  */
 class LiveCaptureService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val sessionToken = AtomicLong(0L)
     private var captureJob: Job? = null
     private var consumerJob: Job? = null
     private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var mediaProjection: MediaProjection? = null
     private var wavWriter: WavWriter? = null
 
@@ -102,6 +113,8 @@ class LiveCaptureService : Service() {
         try {
             when (intent?.action) {
                 ACTION_START_MIC -> {
+                    val dspEnabled = intent.getBooleanExtra(EXTRA_DSP_ENABLED, true)
+                    val micNsEnabled = intent.getBooleanExtra(EXTRA_MIC_NS_ENABLED, true)
                     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                         _status.value = CaptureStatus(isRunning = false, error = "Нет разрешения на микрофон")
                         stopSelf()
@@ -115,10 +128,11 @@ class LiveCaptureService : Service() {
                             0
                         }
                     )
-                    startAudioLoop(TranscriptSource.MICROPHONE, null)
+                    startAudioLoop(TranscriptSource.MICROPHONE, null, dspEnabled, micNsEnabled)
                 }
 
                 ACTION_START_SYSTEM -> {
+                    val dspEnabled = intent.getBooleanExtra(EXTRA_DSP_ENABLED, true)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                         _status.value = CaptureStatus(isRunning = false, error = "Захват системного звука требует Android 10+")
                         stopSelf()
@@ -159,10 +173,9 @@ class LiveCaptureService : Service() {
                         stopForegroundAndSelf()
                         return START_NOT_STICKY
                     }
-                    // Android 14/15 requirement: register callback before starting capture.
                     projection.registerCallback(projectionCallback, null)
                     mediaProjection = projection
-                    startAudioLoop(TranscriptSource.SYSTEM, projection)
+                    startAudioLoop(TranscriptSource.SYSTEM, projection, dspEnabled, micNsEnabled = false)
                 }
 
                 ACTION_PAUSE -> {
@@ -203,7 +216,13 @@ class LiveCaptureService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startAudioLoop(source: TranscriptSource, projection: MediaProjection?) {
+    private fun startAudioLoop(
+        source: TranscriptSource,
+        projection: MediaProjection?,
+        dspEnabled: Boolean,
+        micNsEnabled: Boolean
+    ) {
+        sessionToken.incrementAndGet()
         stopCaptureJobsImmediately()
         paused = false
         running = true
@@ -213,7 +232,8 @@ class LiveCaptureService : Service() {
         val wavFile = File(recDir, "voxglass_${System.currentTimeMillis()}.wav")
         wavWriter = runCatching { WavWriter(wavFile, 16_000) }.getOrNull()
 
-        val (record, isFloat, actualSampleRate) = createAudioRecord(source, projection)
+        val cfg = createAudioRecord(source, projection, preferStereo = (source == TranscriptSource.SYSTEM && dspEnabled))
+        val record = cfg.record
         if (record == null) {
             running = false
             runCatching { wavWriter?.close() }
@@ -224,6 +244,12 @@ class LiveCaptureService : Service() {
         }
 
         audioRecord = record
+        if (source == TranscriptSource.MICROPHONE && micNsEnabled && NoiseSuppressor.isAvailable()) {
+            noiseSuppressor = runCatching {
+                NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+            }.getOrNull()
+        }
+
         _status.value = CaptureStatus(
             isRunning = true,
             isPaused = false,
@@ -240,18 +266,31 @@ class LiveCaptureService : Service() {
             }
         }
 
+        val myToken = sessionToken.get()
         captureJob = serviceScope.launch(Dispatchers.IO) {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            var dspHandle = 0L
             try {
+                if (dspEnabled) {
+                    runCatching {
+                        NativeBridge.ensureLoaded()
+                        dspHandle = NativeBridge.nativeDspCreate()
+                    }
+                }
                 record.startRecording()
-                val chunkSamples = (actualSampleRate / 10).coerceAtLeast(1_600) // ~100 ms
+                val actualSampleRate = cfg.sampleRate
+                val channels = cfg.channels
+                val isFloat = cfg.isFloat
+                val chunkFrames = (actualSampleRate / 10).coerceAtLeast(1_600) // ~100 ms
+                val chunkSamples = chunkFrames * channels
                 val floatBuf = FloatArray(chunkSamples)
                 val shortBuf = ShortArray(chunkSamples)
                 var lastNotifSec = -1
                 var agcGain = 1.0f
                 var remainder = FloatArray(0)
+                var stereoCarry: Float? = null
 
-                while (isActive && running) {
+                while (isActive && running && sessionToken.get() == myToken) {
                     val readCount = if (isFloat) {
                         record.read(floatBuf, 0, chunkSamples, AudioRecord.READ_BLOCKING)
                     } else {
@@ -263,14 +302,46 @@ class LiveCaptureService : Service() {
                     }
                     if (paused) continue
 
-                    val rawMono = FloatArray(readCount)
-                    if (isFloat) {
-                        for (i in 0 until readCount) {
-                            rawMono[i] = floatBuf[i].coerceIn(-1f, 1f)
+                    val rawMono = if (channels == 2) {
+                        val carryOffset = if (stereoCarry != null) 1 else 0
+                        val totalInterleaved = readCount + carryOffset
+                        val frames = totalInterleaved / 2
+                        if (frames == 0) {
+                            stereoCarry = if (isFloat) floatBuf[0].coerceIn(-1f, 1f) else (shortBuf[0] / 32768f).coerceIn(-1f, 1f)
+                            continue
+                        }
+                        val interleaved = FloatArray(frames * 2)
+                        var dst = 0
+                        stereoCarry?.let {
+                            interleaved[dst++] = it
+                            stereoCarry = null
+                        }
+                        val copyCount = frames * 2 - carryOffset
+                        if (isFloat) {
+                            for (i in 0 until copyCount) interleaved[dst++] = floatBuf[i].coerceIn(-1f, 1f)
+                        } else {
+                            for (i in 0 until copyCount) interleaved[dst++] = (shortBuf[i] / 32768f).coerceIn(-1f, 1f)
+                        }
+                        if (copyCount < readCount) {
+                            stereoCarry = if (isFloat) {
+                                floatBuf[copyCount].coerceIn(-1f, 1f)
+                            } else {
+                                (shortBuf[copyCount] / 32768f).coerceIn(-1f, 1f)
+                            }
+                        }
+
+                        if (dspHandle != 0L) {
+                            NativeBridge.nativeDspStereoToMonoCinema(dspHandle, interleaved, frames, actualSampleRate)
+                        } else {
+                            FloatArray(frames) { i ->
+                                (0.5f * (interleaved[2 * i] + interleaved[2 * i + 1])).coerceIn(-1f, 1f)
+                            }
                         }
                     } else {
-                        for (i in 0 until readCount) {
-                            rawMono[i] = (shortBuf[i] / 32768f).coerceIn(-1f, 1f)
+                        if (isFloat) {
+                            FloatArray(readCount) { i -> floatBuf[i].coerceIn(-1f, 1f) }
+                        } else {
+                            FloatArray(readCount) { i -> (shortBuf[i] / 32768f).coerceIn(-1f, 1f) }
                         }
                     }
 
@@ -292,32 +363,41 @@ class LiveCaptureService : Service() {
                     }
                     if (pcm16k.isEmpty()) continue
 
-                    var sumSq = 0.0
-                    for (v in pcm16k) {
-                        sumSq += v * v
-                    }
-                    val rawRms = sqrt(sumSq / pcm16k.size).toFloat()
-
-                    // Gentle smoothed soft-AGC for quiet phone microphones (capped at 4x, gated above noise floor)
-                    val targetGain = if (rawRms > 0.003f && rawRms < 0.08f) {
-                        (0.11f / rawRms).coerceIn(1.0f, 4.0f)
-                    } else {
-                        1.0f
-                    }
-                    agcGain = agcGain * 0.7f + targetGain * 0.3f
-
-                    val outPcm = if (agcGain > 1.05f) {
-                        FloatArray(pcm16k.size) { i -> (pcm16k[i] * agcGain).coerceIn(-1f, 1f) }
-                    } else {
+                    val outPcm = if (dspHandle != 0L) {
+                        NativeBridge.nativeDspProcessMono(
+                            dspHandle = dspHandle,
+                            pcm = pcm16k,
+                            offset = 0,
+                            length = pcm16k.size,
+                            cinemaMode = (source == TranscriptSource.SYSTEM)
+                        )
                         pcm16k
+                    } else {
+                        var sumSqRaw = 0.0
+                        for (v in pcm16k) sumSqRaw += v * v
+                        val rawRms = sqrt(sumSqRaw / pcm16k.size).toFloat()
+                        val targetGain = if (rawRms > 0.003f && rawRms < 0.08f) {
+                            (0.11f / rawRms).coerceIn(1.0f, 4.0f)
+                        } else {
+                            1.0f
+                        }
+                        agcGain = agcGain * 0.7f + targetGain * 0.3f
+                        if (agcGain > 1.05f) {
+                            FloatArray(pcm16k.size) { i -> (pcm16k[i] * agcGain).coerceIn(-1f, 1f) }
+                        } else {
+                            pcm16k
+                        }
                     }
-                    val boostedRms = (rawRms * agcGain).coerceIn(0f, 1f)
+
+                    var sumSq = 0.0
+                    for (v in outPcm) sumSq += v * v
+                    val finalRms = sqrt(sumSq / outPcm.size).toFloat().coerceIn(0f, 1f)
 
                     wavWriter?.writeFloatSamples(outPcm)
                     totalSamplesCaptured += outPcm.size
                     val elapsedSec = totalSamplesCaptured / 16_000f
 
-                    chunkChannel.trySend(CaptureChunk(outPcm, boostedRms, elapsedSec))
+                    chunkChannel.trySend(CaptureChunk(outPcm, finalRms, elapsedSec))
                     _status.value = _status.value.copy(elapsedSec = elapsedSec)
 
                     val secInt = elapsedSec.toInt()
@@ -327,10 +407,13 @@ class LiveCaptureService : Service() {
                     }
                 }
             } catch (t: Throwable) {
-                if (running) {
+                if (running && sessionToken.get() == myToken) {
                     _status.value = _status.value.copy(error = t.message ?: "Ошибка захвата аудио")
                 }
             } finally {
+                if (dspHandle != 0L) {
+                    runCatching { NativeBridge.nativeDspFree(dspHandle) }
+                }
                 chunkChannel.close()
             }
         }
@@ -351,16 +434,16 @@ class LiveCaptureService : Service() {
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(
         source: TranscriptSource,
-        projection: MediaProjection?
-    ): Triple<AudioRecord?, Boolean, Int> {
-        val channelConfig = AudioFormat.CHANNEL_IN_MONO
-
-        fun tryBuild(audioSource: Int?, sampleRate: Int, encoding: Int): AudioRecord? {
+        projection: MediaProjection?,
+        preferStereo: Boolean
+    ): CaptureAudioConfig {
+        fun tryBuild(audioSource: Int?, sampleRate: Int, encoding: Int, channelConfig: Int): AudioRecord? {
             return runCatching {
                 val minBytes = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
                 if (minBytes <= 0) return@runCatching null
+                val channels = if (channelConfig == AudioFormat.CHANNEL_IN_STEREO) 2 else 1
                 val bytesPerSample = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
-                val bufferBytes = maxOf(minBytes * 2, sampleRate * bytesPerSample / 2)
+                val bufferBytes = maxOf(minBytes * 2, sampleRate * channels * bytesPerSample / 2)
                 val format = AudioFormat.Builder()
                     .setEncoding(encoding)
                     .setSampleRate(sampleRate)
@@ -390,17 +473,33 @@ class LiveCaptureService : Service() {
         }
 
         if (source == TranscriptSource.SYSTEM) {
-            val rates = intArrayOf(16_000, 48_000, 44_100)
-            for (rate in rates) {
-                tryBuild(null, rate, AudioFormat.ENCODING_PCM_16BIT)?.let { return Triple(it, false, rate) }
+            if (preferStereo) {
+                val stereoRates = intArrayOf(48_000, 44_100, 16_000)
+                for (rate in stereoRates) {
+                    tryBuild(null, rate, AudioFormat.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_IN_STEREO)?.let {
+                        return CaptureAudioConfig(it, isFloat = false, sampleRate = rate, channels = 2)
+                    }
+                }
+                for (rate in stereoRates) {
+                    tryBuild(null, rate, AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.CHANNEL_IN_STEREO)?.let {
+                        return CaptureAudioConfig(it, isFloat = true, sampleRate = rate, channels = 2)
+                    }
+                }
             }
-            for (rate in rates) {
-                tryBuild(null, rate, AudioFormat.ENCODING_PCM_FLOAT)?.let { return Triple(it, true, rate) }
+            val monoRates = intArrayOf(16_000, 48_000, 44_100)
+            for (rate in monoRates) {
+                tryBuild(null, rate, AudioFormat.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_IN_MONO)?.let {
+                    return CaptureAudioConfig(it, isFloat = false, sampleRate = rate, channels = 1)
+                }
             }
-            return Triple(null, false, 16_000)
+            for (rate in monoRates) {
+                tryBuild(null, rate, AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.CHANNEL_IN_MONO)?.let {
+                    return CaptureAudioConfig(it, isFloat = true, sampleRate = rate, channels = 1)
+                }
+            }
+            return CaptureAudioConfig(null, isFloat = false, sampleRate = 16_000, channels = 1)
         }
 
-        // Prefer PCM_16BIT + MIC first for reliable OEM hardware gain; fall back cleanly.
         val candidates = listOf(
             Triple(MediaRecorder.AudioSource.MIC, 16_000, AudioFormat.ENCODING_PCM_16BIT),
             Triple(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16_000, AudioFormat.ENCODING_PCM_16BIT),
@@ -410,11 +509,21 @@ class LiveCaptureService : Service() {
             Triple(MediaRecorder.AudioSource.MIC, 16_000, AudioFormat.ENCODING_PCM_FLOAT)
         )
         for ((src, rate, enc) in candidates) {
-            tryBuild(src, rate, enc)?.let {
-                return Triple(it, enc == AudioFormat.ENCODING_PCM_FLOAT, rate)
+            tryBuild(src, rate, enc, AudioFormat.CHANNEL_IN_MONO)?.let {
+                return CaptureAudioConfig(
+                    record = it,
+                    isFloat = (enc == AudioFormat.ENCODING_PCM_FLOAT),
+                    sampleRate = rate,
+                    channels = 1
+                )
             }
         }
-        return Triple(null, false, 16_000)
+        return CaptureAudioConfig(null, isFloat = false, sampleRate = 16_000, channels = 1)
+    }
+
+    private fun releaseNoiseSuppressor() {
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
     }
 
     private fun stopCaptureJobsImmediately() {
@@ -424,6 +533,7 @@ class LiveCaptureService : Service() {
         captureJob = null
         consumerJob?.cancel()
         consumerJob = null
+        releaseNoiseSuppressor()
         runCatching { audioRecord?.release() }
         audioRecord = null
         runCatching { wavWriter?.close() }
@@ -431,14 +541,17 @@ class LiveCaptureService : Service() {
     }
 
     private fun stopCaptureInternal(notifyError: String?) {
+        val myToken = sessionToken.get()
         val cJob = captureJob
         val consJob = consumerJob
         val record = audioRecord
+        val ns = noiseSuppressor
         val writer = wavWriter
         val proj = mediaProjection
         captureJob = null
         consumerJob = null
         audioRecord = null
+        noiseSuppressor = null
         wavWriter = null
         mediaProjection = null
         running = false
@@ -452,22 +565,25 @@ class LiveCaptureService : Service() {
             }
             cJob?.cancel()
             consJob?.cancel()
+            runCatching { ns?.release() }
             runCatching { record?.release() }
             runCatching { writer?.close() }
             proj?.let {
                 runCatching { it.unregisterCallback(projectionCallback) }
                 runCatching { it.stop() }
             }
-            val lastElapsed = totalSamplesCaptured / 16_000f
-            _status.value = CaptureStatus(
-                isRunning = false,
-                isPaused = false,
-                source = activeSource,
-                elapsedSec = lastElapsed,
-                wavPath = writer?.file?.absolutePath ?: _status.value.wavPath,
-                error = notifyError
-            )
-            stopForegroundAndSelf()
+            if (sessionToken.get() == myToken) {
+                val lastElapsed = totalSamplesCaptured / 16_000f
+                _status.value = CaptureStatus(
+                    isRunning = false,
+                    isPaused = false,
+                    source = activeSource,
+                    elapsedSec = lastElapsed,
+                    wavPath = writer?.file?.absolutePath ?: _status.value.wavPath,
+                    error = notifyError
+                )
+                stopForegroundAndSelf()
+            }
         }
     }
 
@@ -562,6 +678,8 @@ class LiveCaptureService : Service() {
 
         const val EXTRA_PROJECTION_RESULT_CODE = "projection_result_code"
         const val EXTRA_PROJECTION_DATA = "projection_data"
+        const val EXTRA_DSP_ENABLED = "dsp_enabled"
+        const val EXTRA_MIC_NS_ENABLED = "mic_ns_enabled"
 
         private val _status = MutableStateFlow(CaptureStatus())
         val status: StateFlow<CaptureStatus> = _status.asStateFlow()
@@ -569,18 +687,21 @@ class LiveCaptureService : Service() {
         private val _chunks = MutableSharedFlow<CaptureChunk>(extraBufferCapacity = 256)
         val chunks: SharedFlow<CaptureChunk> = _chunks.asSharedFlow()
 
-        fun startMic(context: Context) {
+        fun startMic(context: Context, dspEnabled: Boolean = true, micNoiseSuppressor: Boolean = true) {
             val intent = Intent(context, LiveCaptureService::class.java).apply {
                 action = ACTION_START_MIC
+                putExtra(EXTRA_DSP_ENABLED, dspEnabled)
+                putExtra(EXTRA_MIC_NS_ENABLED, micNoiseSuppressor)
             }
             ContextCompat.startForegroundService(context, intent)
         }
 
-        fun startSystem(context: Context, resultCode: Int, data: Intent) {
+        fun startSystem(context: Context, resultCode: Int, data: Intent, dspEnabled: Boolean = true) {
             val intent = Intent(context, LiveCaptureService::class.java).apply {
                 action = ACTION_START_SYSTEM
                 putExtra(EXTRA_PROJECTION_RESULT_CODE, resultCode)
                 putExtra(EXTRA_PROJECTION_DATA, data)
+                putExtra(EXTRA_DSP_ENABLED, dspEnabled)
             }
             ContextCompat.startForegroundService(context, intent)
         }
