@@ -1,7 +1,9 @@
 package com.voxglass.app
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.provider.Settings
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -14,8 +16,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.UiSelector
+import androidx.test.uiautomator.Until
 import com.voxglass.app.data.Bookmark
 import com.voxglass.app.data.TranscriptRecord
 import com.voxglass.app.data.TranscriptSource
@@ -62,6 +67,38 @@ class VoxGlassEmulatorVerificationTest {
             runCatching { btn.click() }
             Thread.sleep(500L)
         }
+    }
+
+    private fun enableInteractiveWindows() {
+        runCatching {
+            val ua = instrumentation.uiAutomation
+            val info = ua.serviceInfo
+            if (info != null) {
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                ua.serviceInfo = info
+            }
+        }
+    }
+
+    private fun describeImeWindows(): String = runCatching {
+        instrumentation.uiAutomation.windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .joinToString { w ->
+                val rect = android.graphics.Rect()
+                w.getBoundsInScreen(rect)
+                "pkg=${w.root?.packageName} bounds=$rect"
+            }
+            .ifBlank { "none" }
+    }.getOrDefault("unavailable")
+
+    private fun waitForImeDesc(desc: String, timeoutMs: Long = 5_000L): UiObject2? {
+        enableInteractiveWindows()
+        return uiDevice.wait(Until.findObject(By.desc(desc)), timeoutMs)
+    }
+
+    private fun waitForImeText(text: String, timeoutMs: Long = 3_000L): UiObject2? {
+        enableInteractiveWindows()
+        return uiDevice.wait(Until.findObject(By.text(text)), timeoutMs)
     }
 
     @Test
@@ -418,10 +455,10 @@ class VoxGlassEmulatorVerificationTest {
         }
         // Focus built-in test field so real VoxGlassImeService keyboard slides up
         composeRule.onNodeWithContentDescription("Поле проверки клавиатуры").performClick()
-        val emojiBtnCheck = uiDevice.findObject(UiSelector().description("Эмодзи"))
+        val emojiBtnCheck = waitForImeDesc("Эмодзи", 5_000L)
         assertTrue(
-            "Real VoxGlassImeService toolbar did not appear (missing Эмодзи button)",
-            emojiBtnCheck.waitForExists(5_000L)
+            "Real VoxGlassImeService toolbar did not appear (IME windows: ${describeImeWindows()})",
+            emojiBtnCheck != null
         )
         Thread.sleep(600L)
         snap("20_ime_dark_ru.png")
@@ -438,18 +475,18 @@ class VoxGlassEmulatorVerificationTest {
                 lastActiveLanguage = "en"
             )
         }
-        val langBtn = uiDevice.findObject(UiSelector().description("Язык клавиатуры"))
-        assertTrue("Expected Язык клавиатуры button on IME toolbar", langBtn.exists())
-        langBtn.click()
+        val langBtn = waitForImeDesc("Язык клавиатуры", 4_000L)
+        assertTrue("Expected Язык клавиатуры button on IME toolbar (IME windows: ${describeImeWindows()})", langBtn != null)
+        langBtn!!.click()
         Thread.sleep(400L)
         composeRule.onNodeWithContentDescription("Поле проверки клавиатуры").performTextInput("ghbdtn")
         Thread.sleep(700L)
         snap("22_ime_en_suggestions.png")
 
         // Open Unicode 16.0 EmojiPickerView drawer
-        val emojiBtn = uiDevice.findObject(UiSelector().description("Эмодзи"))
-        assertTrue("Expected Эмодзи button on IME toolbar", emojiBtn.exists())
-        emojiBtn.click()
+        val emojiBtn = waitForImeDesc("Эмодзи", 4_000L)
+        assertTrue("Expected Эмодзи button on IME toolbar (IME windows: ${describeImeWindows()})", emojiBtn != null)
+        emojiBtn!!.click()
         Thread.sleep(1_500L)
         snap("23_ime_emoji_unicode16.png")
 
@@ -457,28 +494,25 @@ class VoxGlassEmulatorVerificationTest {
         app.clipboardHistoryStore.addClip("Встреча в 19:00 у главного входа", nowMs = System.currentTimeMillis() - 10_000L)
         app.clipboardHistoryStore.addClip("VoxGlass · офлайн клавиатура RU/EN", nowMs = System.currentTimeMillis() - 5_000L)
         app.clipboardHistoryStore.entries.value.firstOrNull()?.let { app.clipboardHistoryStore.togglePin(it.id) }
-        val clipBtn = uiDevice.findObject(UiSelector().description("Буфер обмена"))
-        assertTrue("Expected Буфер обмена button on IME toolbar", clipBtn.exists())
-        clipBtn.click()
+        val clipBtn = waitForImeDesc("Буфер обмена", 4_000L)
+        assertTrue("Expected Буфер обмена button on IME toolbar (IME windows: ${describeImeWindows()})", clipBtn != null)
+        clipBtn!!.click()
         Thread.sleep(700L)
         snap("24_ime_clipboard_panel.png")
 
         // Trigger animated voice stage from toolbar microphone button
-        val micBtn = uiDevice.findObject(UiSelector().description("Голосовой ввод"))
-        assertTrue("Expected Голосовой ввод button on IME toolbar", micBtn.exists())
-        micBtn.click()
+        val micBtn = waitForImeDesc("Голосовой ввод", 4_000L)
+        assertTrue("Expected Голосовой ввод button on IME toolbar (IME windows: ${describeImeWindows()})", micBtn != null)
+        micBtn!!.click()
         Thread.sleep(800L)
         snap("25_ime_voice_hold_space.png")
 
         // Cancel voice stage and tap Settings directly inside keyboard toolbar -> verify navigation back to KeyboardSettingsScreen
-        val cancelBtn = uiDevice.findObject(UiSelector().text("Отмена"))
-        if (cancelBtn.exists()) {
-            cancelBtn.click()
-            Thread.sleep(400L)
-        }
-        val kbSettingsBtn = uiDevice.findObject(UiSelector().description("Настройки клавиатуры"))
-        assertTrue("Expected Настройки клавиатуры button on IME toolbar", kbSettingsBtn.exists())
-        kbSettingsBtn.click()
+        waitForImeText("Отмена", 3_000L)?.click()
+        Thread.sleep(400L)
+        val kbSettingsBtn = waitForImeDesc("Настройки клавиатуры", 4_000L)
+        assertTrue("Expected Настройки клавиатуры button on IME toolbar (IME windows: ${describeImeWindows()})", kbSettingsBtn != null)
+        kbSettingsBtn!!.click()
         Thread.sleep(600L)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Клавиатура VoxGlass").assertIsDisplayed()
