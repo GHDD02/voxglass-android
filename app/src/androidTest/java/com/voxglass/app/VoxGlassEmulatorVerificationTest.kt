@@ -2,6 +2,7 @@ package com.voxglass.app
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.os.Build
 import android.provider.Settings
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.test.assertIsDisplayed
@@ -73,7 +74,7 @@ class VoxGlassEmulatorVerificationTest {
         runCatching {
             val ua = instrumentation.uiAutomation
             val info = ua.serviceInfo
-            if (info != null) {
+            if (info != null && (info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0) {
                 info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 ua.serviceInfo = info
             }
@@ -121,8 +122,12 @@ class VoxGlassEmulatorVerificationTest {
         predicate: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean
     ): Boolean {
         enableInteractiveWindows()
+        runCatching { composeRule.waitForIdle() }
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching { instrumentation.uiAutomation.clearCache() }
+            }
             val matched = runCatching {
                 fun scan(node: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
                     if (node == null) return false
@@ -524,25 +529,30 @@ class VoxGlassEmulatorVerificationTest {
         Thread.sleep(800L)
         snap("21_ime_light_ru.png")
 
-        // Switch back to Dark, toggle EN and trigger wrong-layout suggestion ("ghbdtn" -> "привет")
+        // Switch back to Dark (keeping RU), then tap Язык клавиатуры once to test real RU -> EN toggle and wrong-layout suggestion ("ghbdtn" -> "привет")
         app.keyboardSettingsStore.update {
             it.copy(
                 themeMode = com.voxglass.app.ime.KeyboardThemeMode.DARK,
-                lastActiveLanguage = "en"
+                lastActiveLanguage = "ru"
             )
         }
+        composeRule.waitForIdle()
         val langBtn = waitForImeDesc("Язык клавиатуры", 4_000L)
         assertTrue("Expected Язык клавиатуры button on IME toolbar (IME windows: ${describeImeWindows()})", langBtn != null)
         langBtn!!.click()
+        composeRule.waitForIdle()
         Thread.sleep(400L)
         composeRule.onNodeWithContentDescription("Поле проверки клавиатуры").performTextInput("ghbdtn")
-        Thread.sleep(700L)
+        composeRule.waitForIdle()
+        waitForImeWindowNode(3_000L) { it.text?.toString() == "привет" }
+        Thread.sleep(500L)
         snap("22_ime_en_suggestions.png")
 
         // Open native Compose Unicode 16.0 Emoji drawer
         val emojiBtn = waitForImeDesc("Эмодзи", 4_000L)
         assertTrue("Expected Эмодзи button on IME toolbar (IME windows: ${describeImeWindows()})", emojiBtn != null)
         emojiBtn!!.click()
+        composeRule.waitForIdle()
         val recentsHeader = waitForImeWindowNode(5_000L) { it.text?.toString() == "НЕДАВНИЕ" }
         val renderedEmoji = waitForImeWindowNode(4_000L) {
             it.contentDescription?.toString()?.contains("emoji") == true || it.text?.toString() == "😀"
@@ -561,6 +571,7 @@ class VoxGlassEmulatorVerificationTest {
         val clipBtn = waitForImeDesc("Буфер обмена", 4_000L)
         assertTrue("Expected Буфер обмена button on IME toolbar (IME windows: ${describeImeWindows()})", clipBtn != null)
         clipBtn!!.click()
+        composeRule.waitForIdle()
         Thread.sleep(700L)
         snap("24_ime_clipboard_panel.png")
 
@@ -568,6 +579,7 @@ class VoxGlassEmulatorVerificationTest {
         val micBtn = waitForImeDesc("Голосовой ввод", 4_000L)
         assertTrue("Expected Голосовой ввод button on IME toolbar (IME windows: ${describeImeWindows()})", micBtn != null)
         micBtn!!.click()
+        composeRule.waitForIdle()
         Thread.sleep(800L)
         snap("25_ime_voice_hold_space.png")
 

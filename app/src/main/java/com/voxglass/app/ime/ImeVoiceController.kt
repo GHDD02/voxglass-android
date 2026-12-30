@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 import kotlin.math.sqrt
 
 sealed interface VoiceStageState {
@@ -60,6 +62,7 @@ class ImeVoiceController(
     private val arbiter: VoiceInputArbiter
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionSeq = AtomicLong(0L)
 
     private val _state = MutableStateFlow<VoiceStageState>(VoiceStageState.Idle)
     val state: StateFlow<VoiceStageState> = _state.asStateFlow()
@@ -100,6 +103,7 @@ class ImeVoiceController(
             _state.value = VoiceStageState.Error("Микрофон занят активной записью VoxGlass")
             return false
         }
+        val myToken = sessionSeq.incrementAndGet()
         recordJob?.cancel()
         activeOwner = owner
         locked = isLocked
@@ -125,7 +129,7 @@ class ImeVoiceController(
         }
 
         _state.value = VoiceStageState.Loading("Загрузка TinyASR…")
-        recordJob = scope.launch { runDictationLoop(mode, owner) }
+        recordJob = scope.launch { runDictationLoop(mode, owner, myToken) }
         return true
     }
 
@@ -142,6 +146,7 @@ class ImeVoiceController(
     }
 
     fun cancel() {
+        sessionSeq.incrementAndGet()
         cancelRequested = true
         stopRequested = true
         recordJob?.cancel()
@@ -155,7 +160,33 @@ class ImeVoiceController(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun runDictationLoop(mode: LanguageMode, owner: VoiceInputArbiter.Owner) {
+    private fun createAudioRecordWithFallback(bufferBytes: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    source,
+                    16_000,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes
+                )
+            }.getOrNull()
+            if (candidate != null) {
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    return candidate
+                }
+                runCatching { candidate.release() }
+            }
+        }
+        return null
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runDictationLoop(mode: LanguageMode, owner: VoiceInputArbiter.Owner, myToken: Long) {
         var recorder: AudioRecord? = null
         var suppressor: NoiseSuppressor? = null
         var dspHandle: Long = 0L
@@ -165,12 +196,21 @@ class ImeVoiceController(
         try {
             val readyRes = liveController.awaitModelsReady()
             if (readyRes.isFailure) {
-                _state.value = VoiceStageState.Error(
-                    readyRes.exceptionOrNull()?.message ?: "Не удалось загрузить модель TinyASR"
-                )
+                if (sessionSeq.get() == myToken) {
+                    _state.value = VoiceStageState.Error(
+                        readyRes.exceptionOrNull()?.message ?: "Не удалось загрузить модель TinyASR"
+                    )
+                    onFinalCallback = null
+                }
                 return
             }
-            if (cancelRequested) return
+            if (cancelRequested || sessionSeq.get() != myToken) return
+            if (stopRequested) {
+                val cb = onFinalCallback
+                onFinalCallback = null
+                cb?.invoke("")
+                return
+            }
 
             engine.beginLiveSession(
                 mode = mode,
@@ -186,15 +226,12 @@ class ImeVoiceController(
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(6_400)
 
-            recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                16_000,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                _state.value = VoiceStageState.Error("Не удалось открыть микрофон")
+            recorder = createAudioRecordWithFallback(minBuf * 2)
+            if (recorder == null) {
+                if (sessionSeq.get() == myToken) {
+                    _state.value = VoiceStageState.Error("Не удалось открыть микрофон")
+                    onFinalCallback = null
+                }
                 return
             }
             if (appSettings.micNoiseSuppressor && NoiseSuppressor.isAvailable()) {
@@ -209,18 +246,22 @@ class ImeVoiceController(
             val pcmShort = ShortArray(1_600) // 100 ms chunks
             var smoothRms = 0f
 
-            _state.value = VoiceStageState.Listening(
-                langLabel = langLabel,
-                committedText = "",
-                partialText = "",
-                rmsLevel = 0.08f,
-                isLocked = locked,
-                elapsedSec = 0f
-            )
+            if (sessionSeq.get() == myToken) {
+                _state.value = VoiceStageState.Listening(
+                    langLabel = langLabel,
+                    committedText = "",
+                    partialText = "",
+                    rmsLevel = 0.08f,
+                    isLocked = locked,
+                    elapsedSec = 0f
+                )
+            }
 
-            while (scope.isActive && !stopRequested && !cancelRequested) {
+            var terminalError: String? = null
+            while (coroutineContext.isActive && !stopRequested && !cancelRequested && sessionSeq.get() == myToken) {
                 val read = recorder.read(pcmShort, 0, pcmShort.size)
-                if (read <= 0) continue
+                if (read < 0) break
+                if (read == 0) continue
 
                 val floats = FloatArray(read) { i -> pcmShort[i] / 32768f }
                 if (dspHandle != 0L) {
@@ -235,46 +276,74 @@ class ImeVoiceController(
                 onRmsCallback?.invoke(smoothRms)
 
                 val updates = engine.pushLiveAudio(floats)
-                applyUpdates(updates, rules)
+                terminalError = applyUpdates(updates, rules)
+                if (terminalError != null) {
+                    break
+                }
 
                 val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000f).coerceAtLeast(0f)
                 val committedStr = joinWordsPlain(committedWords)
                 val combined = listOf(committedStr, partialText).filter { it.isNotBlank() }.joinToString(" ")
                 onPartialCallback?.invoke(combined)
 
-                _state.value = VoiceStageState.Listening(
-                    langLabel = langLabel,
-                    committedText = committedStr,
-                    partialText = partialText,
-                    rmsLevel = smoothRms.coerceAtLeast(0.06f),
-                    isLocked = locked,
-                    elapsedSec = elapsed
-                )
+                if (sessionSeq.get() == myToken) {
+                    _state.value = VoiceStageState.Listening(
+                        langLabel = langLabel,
+                        committedText = committedStr,
+                        partialText = partialText,
+                        rmsLevel = smoothRms.coerceAtLeast(0.06f),
+                        isLocked = locked,
+                        elapsedSec = elapsed
+                    )
+                }
             }
 
-            if (cancelRequested) {
-                engine.abortLiveSession()
+            if (terminalError != null) {
+                runCatching { engine.abortLiveSession() }
+                if (sessionSeq.get() == myToken) {
+                    _state.value = VoiceStageState.Error(terminalError)
+                    onFinalCallback = null
+                }
+                return
+            }
+
+            if (cancelRequested || sessionSeq.get() != myToken) {
+                runCatching { engine.abortLiveSession() }
                 return
             }
 
             val preview = listOf(joinWordsPlain(committedWords), partialText).filter { it.isNotBlank() }.joinToString(" ")
-            _state.value = VoiceStageState.Processing(preview)
+            if (sessionSeq.get() == myToken) {
+                _state.value = VoiceStageState.Processing(preview)
+            }
             val tail = engine.finishLiveSession()
-            applyUpdates(tail, rules)
+            val tailError = applyUpdates(tail, rules)
+            if (tailError != null) {
+                if (sessionSeq.get() == myToken) {
+                    _state.value = VoiceStageState.Error(tailError)
+                    onFinalCallback = null
+                }
+                return
+            }
 
             val finalText = TextPostProcessor.applyRulesToText(
                 joinWordsPlain(TextPostProcessor.processWords(committedWords, rules)),
                 rules
             ).trim()
-            val cb = onFinalCallback
-            onFinalCallback = null
-            cb?.invoke(finalText)
+            if (sessionSeq.get() == myToken) {
+                val cb = onFinalCallback
+                onFinalCallback = null
+                cb?.invoke(finalText)
+            }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             runCatching { engine.abortLiveSession() }
             throw ce
         } catch (t: Throwable) {
             runCatching { engine.abortLiveSession() }
-            _state.value = VoiceStageState.Error(t.message ?: "Ошибка голосового ввода")
+            if (sessionSeq.get() == myToken) {
+                _state.value = VoiceStageState.Error(t.message ?: "Ошибка голосового ввода")
+                onFinalCallback = null
+            }
         } finally {
             runCatching { suppressor?.release() }
             runCatching {
@@ -284,16 +353,19 @@ class ImeVoiceController(
             if (dspHandle != 0L) {
                 runCatching { NativeBridge.nativeDspFree(dspHandle) }
             }
-            arbiter.release(owner)
-            activeOwner = VoiceInputArbiter.Owner.NONE
-            liveController.scheduleIdleModelUnloadIfEligible()
-            if (_state.value !is VoiceStageState.Error) {
-                _state.value = VoiceStageState.Idle
+            if (sessionSeq.get() == myToken) {
+                arbiter.release(owner)
+                activeOwner = VoiceInputArbiter.Owner.NONE
+                liveController.scheduleIdleModelUnloadIfEligible()
+                if (_state.value !is VoiceStageState.Error) {
+                    _state.value = VoiceStageState.Idle
+                }
             }
         }
     }
 
-    private fun applyUpdates(updates: List<LiveAsrUpdate>, rules: List<com.voxglass.app.data.AutoReplaceRule>) {
+    private fun applyUpdates(updates: List<LiveAsrUpdate>, rules: List<com.voxglass.app.data.AutoReplaceRule>): String? {
+        var terminalError: String? = null
         for (u in updates) {
             when (u) {
                 is LiveAsrUpdate.LanguageConfirmed -> langLabel = u.lang.uppercase()
@@ -314,15 +386,17 @@ class ImeVoiceController(
                     }
                 }
                 is LiveAsrUpdate.UnsupportedLanguage -> {
-                    _state.value = VoiceStageState.Error("Поддерживаются только русский и английский")
+                    terminalError = "Поддерживаются только русский и английский"
                     stopRequested = true
                 }
                 is LiveAsrUpdate.Error -> {
-                    _state.value = VoiceStageState.Error(u.message)
+                    terminalError = u.message
+                    stopRequested = true
                 }
                 LiveAsrUpdate.NoSpeech, LiveAsrUpdate.SessionRolled -> Unit
             }
         }
+        return terminalError
     }
 
     private fun resetIdle() {

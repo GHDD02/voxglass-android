@@ -79,6 +79,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
     private var isSpecialNoCapField = false
     private var currentWord = ""
     private var voiceStartedByHold = false
+    private var pendingSendAfterVoice = false
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         captureLatestClipIfAllowed()
@@ -97,7 +98,11 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
             app.emojiCatalog.loadFromAssets(this@VoxGlassImeService)
         }
         serviceScope.launch {
-            app.keyboardSettingsStore.settings.collect {
+            app.keyboardSettingsStore.settings.collect { s ->
+                val targetLang = KeyboardLanguage.fromCode(s.lastActiveLanguage)
+                if (currentLanguage.value != targetLang) {
+                    currentLanguage.value = targetLang
+                }
                 syncThemeAndCanvas()
             }
         }
@@ -241,19 +246,18 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
                                 onPunct = { p -> commitTextSafely(p) },
                                 onBackspace = { onBackspaceTap() },
                                 onCancel = {
+                                    pendingSendAfterVoice = false
                                     app.imeVoiceController.cancel()
                                     activePanel.value = ImeActivePanel.KEYS
                                     syncBodyVisibility()
                                 },
                                 onStopAndInsert = {
+                                    pendingSendAfterVoice = false
                                     app.imeVoiceController.stopAndCommit()
                                 },
                                 onSend = {
+                                    pendingSendAfterVoice = true
                                     app.imeVoiceController.stopAndCommit()
-                                    serviceScope.launch {
-                                        kotlinx.coroutines.delay(180)
-                                        onEnterTap()
-                                    }
                                 },
                                 onRequestPermission = { launchMicPermissionRequest() }
                             )
@@ -384,6 +388,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        pendingSendAfterVoice = false
         popupOverlay?.clearAll()
         if (app.imeVoiceController.isActive()) {
             app.imeVoiceController.cancel()
@@ -609,6 +614,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
 
     override fun onBackspaceTap() {
         val ic = currentInputConnection ?: return
+        undoDeletedWord.value = null
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
@@ -692,6 +698,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         voiceStartedByHold = false
         if (locked) {
             app.imeVoiceController.setLocked(true)
+            syncBodyVisibility()
         } else {
             app.imeVoiceController.stopAndCommit()
         }
@@ -700,6 +707,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
     private fun startVoiceDictation(isLocked: Boolean, fromHold: Boolean) {
         val settings = app.keyboardSettingsStore.settings.value
         undoDeletedWord.value = null
+        pendingSendAfterVoice = false
         activePanel.value = ImeActivePanel.VOICE
         syncBodyVisibility()
 
@@ -710,6 +718,8 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
             isLocked = isLocked,
             onFinal = { text ->
                 serviceScope.launch(Dispatchers.Main.immediate) {
+                    val shouldSend = pendingSendAfterVoice
+                    pendingSendAfterVoice = false
                     if (text.isNotBlank()) {
                         val ic = currentInputConnection
                         val before = ic?.getTextBeforeCursor(40, 0) ?: ""
@@ -721,6 +731,9 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
                     syncBodyVisibility()
                     updateAutoCap()
                     refreshWordAndSuggestions()
+                    if (shouldSend) {
+                        onEnterTap()
+                    }
                 }
             }
         )
