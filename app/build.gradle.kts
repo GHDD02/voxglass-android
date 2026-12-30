@@ -131,7 +131,6 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.emoji2)
     implementation(libs.androidx.emoji2.bundled)
-    implementation(libs.androidx.emoji2.emojipicker)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

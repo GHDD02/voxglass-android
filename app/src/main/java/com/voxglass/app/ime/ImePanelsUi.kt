@@ -1,7 +1,5 @@
 package com.voxglass.app.ime
 
-import android.content.Context
-import android.view.ContextThemeWrapper
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -9,9 +7,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +29,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -58,10 +64,13 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +82,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -80,14 +90,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.emoji2.emojipicker.EmojiPickerView
-import androidx.emoji2.emojipicker.RecentEmojiProvider
-import com.voxglass.app.R
 import com.voxglass.app.data.formatDuration
 import com.voxglass.app.ui.theme.LocalGlassPalette
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ImeActivePanel {
     KEYS,
@@ -663,45 +672,24 @@ fun ImeVoiceStage(
     }
 }
 
-private class VoxGlassRecentEmojiProvider(context: Context) : RecentEmojiProvider {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val lock = Any()
-    private val list: MutableList<String> = prefs.getString(KEY_RECENTS, null)
-        ?.split(SEPARATOR)
-        ?.filter { it.isNotEmpty() }
-        ?.take(MAX_RECENTS)
-        ?.toMutableList()
-        ?: mutableListOf()
-
-    override suspend fun getRecentEmojiList(): List<String> = synchronized(lock) {
-        if (list.isEmpty()) DEFAULT_STARTER_EMOJIS else list.toList()
-    }
-
-    override fun recordSelection(emoji: String) {
-        if (emoji.isEmpty()) return
-        synchronized(lock) {
-            list.remove(emoji)
-            list.add(0, emoji)
-            while (list.size > MAX_RECENTS) {
-                list.removeAt(list.lastIndex)
-            }
-            prefs.edit().putString(KEY_RECENTS, list.joinToString(SEPARATOR)).apply()
-        }
-    }
-
-    private companion object {
-        const val PREFS_NAME = "voxglass_recent_emojis"
-        const val KEY_RECENTS = "recent_list"
-        const val SEPARATOR = "\u001F"
-        const val MAX_RECENTS = 27
-        val DEFAULT_STARTER_EMOJIS = listOf(
-            "😀", "😂", "🥰", "😍", "🔥", "❤️", "👍", "🙏", "🎉",
-            "✨", "😎", "🥳", "🤝", "💯", "🫨", "🐦\u200D🔥", "🙂\u200D↔️", "🫩"
-        )
-    }
+@Composable
+private fun EmojiSectionHeader(title: String) {
+    val palette = LocalGlassPalette.current
+    Text(
+        text = title,
+        color = palette.inkMuted,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.6.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+    )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ImeEmojiDrawer(
     emojiCatalog: EmojiCatalog,
@@ -711,13 +699,48 @@ fun ImeEmojiDrawer(
     onBackToKeys: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val categories by emojiCatalog.categories.collectAsState()
+    val recents by emojiCatalog.recents.collectAsState()
+    val stickyVariants by emojiCatalog.stickyVariants.collectAsState()
+
     var activeTab by remember { mutableStateOf(EmojiDrawerTab.EMOJI) }
     var searchTag by remember { mutableStateOf("") }
+    var variantPopupItem by remember { mutableStateOf<EmojiItem?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (!emojiCatalog.isLoaded) {
+            withContext(Dispatchers.IO) {
+                emojiCatalog.loadFromAssets(context)
+            }
+        }
+    }
+
     val quickTags = remember {
         listOf("улыбка", "любовь", "огонь", "работа", "еда", "спорт", "музыка", "кот", "флаг")
     }
     val searchResults = remember(searchTag) {
         if (searchTag.isBlank()) emptyList() else emojiCatalog.search(searchTag, limit = 40)
+    }
+
+    val gridState = rememberLazyGridState()
+    val sectionStarts = remember(recents.size, categories) {
+        val list = ArrayList<Pair<String, Int>>(categories.size + 1)
+        var cursor = 0
+        list.add("🕒" to cursor)
+        cursor += 1 + recents.size
+        for (cat in categories) {
+            list.add(cat.icon to cursor)
+            cursor += 1 + cat.items.size
+        }
+        list
+    }
+    val activeCategoryIndex by remember(sectionStarts) {
+        derivedStateOf {
+            val first = gridState.firstVisibleItemIndex
+            sectionStarts.indexOfLast { it.second <= first }.coerceAtLeast(0)
+        }
     }
 
     Column(
@@ -760,7 +783,10 @@ fun ImeEmojiDrawer(
                             color = if (selected) palette.accent.copy(alpha = 0.6f) else Color.Transparent,
                             shape = RoundedCornerShape(10.dp)
                         )
-                        .clickable { activeTab = tab },
+                        .clickable {
+                            variantPopupItem = null
+                            activeTab = tab
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -802,7 +828,10 @@ fun ImeEmojiDrawer(
                                 .clip(RoundedCornerShape(50))
                                 .background(if (active) palette.accentSoft else palette.glassFill)
                                 .border(0.8.dp, if (active) palette.accent else palette.glassBorder, RoundedCornerShape(50))
-                                .clickable { searchTag = if (active) "" else tag }
+                                .clickable {
+                                    variantPopupItem = null
+                                    searchTag = if (active) "" else tag
+                                }
                                 .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -829,38 +858,191 @@ fun ImeEmojiDrawer(
                                         modifier = Modifier
                                             .size(40.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onInsert(em) },
+                                            .clickable {
+                                                emojiCatalog.recordSelection(em, em)
+                                                onInsert(em)
+                                            }
+                                            .semantics { contentDescription = "$em emoji" },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(text = em, fontSize = 24.sp)
+                                        Text(text = em, fontSize = 23.sp)
                                     }
                                 }
                             }
                         }
                     }
                 } else {
-                    val isDark = palette.isDark
-                    key(isDark) {
-                        AndroidView(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            factory = { ctx ->
-                                val themed = ContextThemeWrapper(
-                                    ctx,
-                                    if (isDark) R.style.Theme_VoxGlass_EmojiPicker_Dark else R.style.Theme_VoxGlass_EmojiPicker_Light
-                                )
-                                EmojiPickerView(themed).apply {
-                                    layoutParams = android.view.ViewGroup.LayoutParams(
-                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    // 10-icon Arctic Frosted Glass category bar (Recent + 9 Unicode 16.0 categories)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        sectionStarts.forEachIndexed { idx, (icon, startIdx) ->
+                            val selected = activeCategoryIndex == idx
+                            val label = if (idx == 0) "Недавние" else categories.getOrNull(idx - 1)?.titleRu.orEmpty()
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 1.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.accentSoft else Color.Transparent)
+                                    .clickable {
+                                        variantPopupItem = null
+                                        coroutineScope.launch {
+                                            gridState.scrollToItem(startIdx)
+                                        }
+                                    }
+                                    .semantics { contentDescription = label },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = icon, fontSize = 15.5.sp)
+                                if (selected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .width(18.dp)
+                                            .height(2.dp)
+                                            .clip(RoundedCornerShape(1.dp))
+                                            .background(palette.accent)
                                     )
-                                    emojiGridColumns = 9
-                                    setRecentEmojiProvider(VoxGlassRecentEmojiProvider(ctx.applicationContext))
-                                    setOnEmojiPickedListener { item ->
-                                        onInsert(item.emoji)
+                                }
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(9),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            item(
+                                key = "hdr_recent",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "header"
+                            ) {
+                                EmojiSectionHeader(title = "НЕДАВНИЕ")
+                            }
+                            itemsIndexed(
+                                items = recents,
+                                key = { idx, em -> "rec_${idx}_$em" },
+                                contentType = { _, _ -> "emoji" }
+                            ) { _, em ->
+                                Box(
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable {
+                                            emojiCatalog.recordSelection(em, em)
+                                            onInsert(em)
+                                        }
+                                        .semantics { contentDescription = "$em emoji" },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = em, fontSize = 23.sp)
+                                }
+                            }
+
+                            for (cat in categories) {
+                                item(
+                                    key = "hdr_${cat.id}",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "header"
+                                ) {
+                                    EmojiSectionHeader(title = cat.titleRu.uppercase())
+                                }
+                                items(
+                                    items = cat.items,
+                                    key = { item -> "${cat.id}_${item.primary}" },
+                                    contentType = { "emoji" }
+                                ) { item ->
+                                    val displayEmoji = stickyVariants[item.primary] ?: item.primary
+                                    val hasVariants = item.variants.size > 1
+                                    Box(
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    emojiCatalog.recordSelection(item.primary, displayEmoji)
+                                                    onInsert(displayEmoji)
+                                                },
+                                                onLongClick = if (hasVariants) {
+                                                    { variantPopupItem = item }
+                                                } else {
+                                                    null
+                                                }
+                                            )
+                                            .semantics { contentDescription = "$displayEmoji emoji" },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = displayEmoji, fontSize = 23.sp)
+                                        if (hasVariants) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(3.dp)
+                                                    .size(4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent.copy(alpha = 0.55f))
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        )
+                        }
+
+                        // Inline Arctic Frosted Glass skin-tone / gender variant picker bar
+                        variantPopupItem?.let { item ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = if (palette.isDark) 0.42f else 0.18f))
+                                    .clickable { variantPopupItem = null }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (palette.isDark) Color(0xF20D2235) else Color(0xF8F2F8FD))
+                                        .border(1.dp, palette.accent.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    item.variants.forEach { variant ->
+                                        val isCurrent = (stickyVariants[item.primary] ?: item.primary) == variant
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isCurrent) palette.accentSoft else Color.Transparent)
+                                                .clickable {
+                                                    emojiCatalog.recordSelection(item.primary, variant)
+                                                    onInsert(variant)
+                                                    variantPopupItem = null
+                                                }
+                                                .semantics { contentDescription = "$variant emoji" },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(text = variant, fontSize = 24.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

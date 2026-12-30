@@ -19,3 +19,7 @@ Third-party components:
 3. Silero VAD (https://github.com/snakers4/silero-vad)
    License: MIT License
    Model file: silero_vad.onnx
+
+4. AndroidX Emoji2 Unicode 16.0 category metadata (androidx.emoji2:emoji2-emojipicker 1.6.0)
+   License: Apache License 2.0
+   Asset file: app/src/main/assets/ime/emoji_unicode16.tsv
