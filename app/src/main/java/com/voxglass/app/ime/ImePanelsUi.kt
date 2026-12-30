@@ -1,5 +1,6 @@
 package com.voxglass.app.ime
 
+import android.content.Context
 import android.view.ContextThemeWrapper
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -81,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.emoji2.emojipicker.EmojiPickerView
+import androidx.emoji2.emojipicker.RecentEmojiProvider
 import com.voxglass.app.R
 import com.voxglass.app.data.formatDuration
 import com.voxglass.app.ui.theme.LocalGlassPalette
@@ -661,6 +663,44 @@ fun ImeVoiceStage(
     }
 }
 
+private class VoxGlassRecentEmojiProvider(context: Context) : RecentEmojiProvider {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val lock = Any()
+    private val list: MutableList<String> = prefs.getString(KEY_RECENTS, null)
+        ?.split(SEPARATOR)
+        ?.filter { it.isNotEmpty() }
+        ?.take(MAX_RECENTS)
+        ?.toMutableList()
+        ?: mutableListOf()
+
+    override suspend fun getRecentEmojiList(): List<String> = synchronized(lock) {
+        if (list.isEmpty()) DEFAULT_STARTER_EMOJIS else list.toList()
+    }
+
+    override fun recordSelection(emoji: String) {
+        if (emoji.isEmpty()) return
+        synchronized(lock) {
+            list.remove(emoji)
+            list.add(0, emoji)
+            while (list.size > MAX_RECENTS) {
+                list.removeAt(list.lastIndex)
+            }
+            prefs.edit().putString(KEY_RECENTS, list.joinToString(SEPARATOR)).apply()
+        }
+    }
+
+    private companion object {
+        const val PREFS_NAME = "voxglass_recent_emojis"
+        const val KEY_RECENTS = "recent_list"
+        const val SEPARATOR = "\u001F"
+        const val MAX_RECENTS = 27
+        val DEFAULT_STARTER_EMOJIS = listOf(
+            "😀", "😂", "🥰", "😍", "🔥", "❤️", "👍", "🙏", "🎉",
+            "✨", "😎", "🥳", "🤝", "💯", "🫨", "🐦\u200D🔥", "🙂\u200D↔️", "🫩"
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImeEmojiDrawer(
@@ -689,7 +729,7 @@ fun ImeEmojiDrawer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
+                .height(34.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -752,7 +792,7 @@ fun ImeEmojiDrawer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     quickTags.forEach { tag ->
@@ -763,7 +803,7 @@ fun ImeEmojiDrawer(
                                 .background(if (active) palette.accentSoft else palette.glassFill)
                                 .border(0.8.dp, if (active) palette.accent else palette.glassBorder, RoundedCornerShape(50))
                                 .clickable { searchTag = if (active) "" else tag }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = tag,
@@ -813,7 +853,8 @@ fun ImeEmojiDrawer(
                                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                         android.view.ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    emojiGridColumns = 8
+                                    emojiGridColumns = 9
+                                    setRecentEmojiProvider(VoxGlassRecentEmojiProvider(ctx.applicationContext))
                                     setOnEmojiPickedListener { item ->
                                         onInsert(item.emoji)
                                     }

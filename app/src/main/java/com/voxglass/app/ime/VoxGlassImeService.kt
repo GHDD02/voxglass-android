@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.text.InputType
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -24,7 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.emoji2.emojipicker.EmojiPickerView
 import com.voxglass.app.MainActivity
+import com.voxglass.app.R
 import com.voxglass.app.VoxGlassApplication
 import com.voxglass.app.engine.VoiceInputArbiter
 import com.voxglass.app.ui.theme.VoxGlassTheme
@@ -79,6 +82,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
     private var isSpecialNoCapField = false
     private var currentWord = ""
     private var voiceStartedByHold = false
+    private var emojiPickerWarmedUp = false
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         captureLatestClipIfAllowed()
@@ -346,6 +350,12 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
 
         syncThemeAndCanvas()
         syncBodyVisibility()
+        if (!emojiPickerWarmedUp) {
+            emojiPickerWarmedUp = true
+            runCatching {
+                EmojiPickerView(ContextThemeWrapper(this, R.style.Theme_VoxGlass_EmojiPicker_Dark))
+            }
+        }
         return root
     }
 

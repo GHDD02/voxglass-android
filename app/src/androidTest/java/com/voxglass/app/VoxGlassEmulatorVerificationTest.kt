@@ -101,6 +101,11 @@ class VoxGlassEmulatorVerificationTest {
         return uiDevice.wait(Until.findObject(By.text(text)), timeoutMs)
     }
 
+    private fun waitForImeDescContains(substring: String, timeoutMs: Long = 6_000L): UiObject2? {
+        enableInteractiveWindows()
+        return uiDevice.wait(Until.findObject(By.descContains(substring)), timeoutMs)
+    }
+
     @Test
     fun verifyNativeEngineAllScreensAndOverlayOnRealEmulator() {
         // 1. Wait for Hugging Face model extraction & real x86_64 libtinyasr_jni.so initialization
@@ -487,7 +492,12 @@ class VoxGlassEmulatorVerificationTest {
         val emojiBtn = waitForImeDesc("Эмодзи", 4_000L)
         assertTrue("Expected Эмодзи button on IME toolbar (IME windows: ${describeImeWindows()})", emojiBtn != null)
         emojiBtn!!.click()
-        Thread.sleep(1_500L)
+        val renderedEmoji = waitForImeDescContains("emoji", 8_000L)
+        assertTrue(
+            "Expected EmojiPickerView to render emoji cells (IME windows: ${describeImeWindows()})",
+            renderedEmoji != null
+        )
+        Thread.sleep(900L)
         snap("23_ime_emoji_unicode16.png")
 
         // Seed clipboard entries and open Clipboard panel
