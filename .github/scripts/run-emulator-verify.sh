@@ -10,17 +10,35 @@ adb install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 adb shell appops set com.voxglass.app SYSTEM_ALERT_WINDOW allow
 adb shell pm grant com.voxglass.app android.permission.RECORD_AUDIO || true
 adb shell pm grant com.voxglass.app android.permission.POST_NOTIFICATIONS || true
-adb shell ime enable com.voxglass.app/.ime.VoxGlassImeService || true
-adb shell ime set com.voxglass.app/.ime.VoxGlassImeService || true
-adb shell ime list -s || true
 
-# Ensure screen is awake and unlocked for Compose & overlay rendering
+# Ensure screen is awake and unlocked so user #0 unlocks and IMMS registers third-party IMEs
 adb shell input keyevent KEYCODE_WAKEUP || true
 adb shell wm dismiss-keyguard || true
 # Prevent cold-boot system ANR popups (e.g. Pixel Launcher) from blocking UI tests
 adb shell settings put global hide_error_dialogs 1 || true
 adb shell settings put secure anr_show_background 0 || true
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
+
+IME_ID="com.voxglass.app/.ime.VoxGlassImeService"
+echo "=== Waiting for IMMS to register $IME_ID ==="
+FOUND_IME=""
+for i in $(seq 1 30); do
+  if adb shell ime list -a -s | tr -d '\r' | grep -Fxq "$IME_ID"; then
+    FOUND_IME="yes"
+    echo "Registered after ${i}s"
+    break
+  fi
+  sleep 1
+done
+if [ -z "$FOUND_IME" ]; then
+  echo "ERROR: $IME_ID not listed in ime list -a -s after 30s:"
+  adb shell ime list -a -s || true
+  exit 1
+fi
+
+adb shell ime enable "$IME_ID"
+adb shell ime set "$IME_ID"
+echo "default_input_method=$(adb shell settings get secure default_input_method | tr -d '\r')"
 
 set +e
 adb shell am instrument -w \

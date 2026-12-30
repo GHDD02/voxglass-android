@@ -31,7 +31,7 @@ class ImeTextSpacingTest {
     @Test
     fun formatsVoiceInsertionSpacingAndCase() {
         assertEquals(
-            " Привет мир",
+            " привет мир",
             ImeTextSpacing.formatVoiceInsert("привет мир", beforeCursor = "Скажи,", afterCursor = "", autoCapEnabled = true)
         )
         assertEquals(

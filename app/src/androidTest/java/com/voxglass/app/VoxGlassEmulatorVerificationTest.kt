@@ -375,10 +375,14 @@ class VoxGlassEmulatorVerificationTest {
             Thread.sleep(400L)
         }
         // 09. VoxGlass Keyboard & Settings verification (18..25 = 26 PNGs total)
-        val openAppIntent = android.content.Intent(context, MainActivity::class.java).apply {
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        app.liveSessionController.applyTestPreviewState {
+            it.copy(
+                isRecording = false,
+                isPaused = false,
+                isDetectingLang = false,
+                rejection = null
+            )
         }
-        context.startActivity(openAppIntent)
         Thread.sleep(600L)
         composeRule.waitForIdle()
 
@@ -395,9 +399,14 @@ class VoxGlassEmulatorVerificationTest {
         composeRule.waitForIdle()
         snap("19_keyboard_settings_light.png")
 
-        // Switch back to Dark and prepare keyboard preview state
+        // Switch back to Dark and verify VoxGlassImeService is selected as default IME
         composeRule.onNodeWithContentDescription("Сменить тему").performClick()
         composeRule.waitForIdle()
+        val imeStatus = com.voxglass.app.ui.screens.readImeSystemStatus(context)
+        assertTrue(
+            "Expected VoxGlassImeService to be enabled and selected, got $imeStatus",
+            imeStatus.isEnabled && imeStatus.isSelected
+        )
 
         val originalKbSettings = app.keyboardSettingsStore.settings.value
         app.keyboardSettingsStore.update {
@@ -409,7 +418,12 @@ class VoxGlassEmulatorVerificationTest {
         }
         // Focus built-in test field so real VoxGlassImeService keyboard slides up
         composeRule.onNodeWithContentDescription("Поле проверки клавиатуры").performClick()
-        Thread.sleep(1000L)
+        val emojiBtnCheck = uiDevice.findObject(UiSelector().description("Эмодзи"))
+        assertTrue(
+            "Real VoxGlassImeService toolbar did not appear (missing Эмодзи button)",
+            emojiBtnCheck.waitForExists(5_000L)
+        )
+        Thread.sleep(600L)
         snap("20_ime_dark_ru.png")
 
         // Light Arctic Frosted Glass keyboard
@@ -425,20 +439,18 @@ class VoxGlassEmulatorVerificationTest {
             )
         }
         val langBtn = uiDevice.findObject(UiSelector().description("Язык клавиатуры"))
-        if (langBtn.exists()) {
-            langBtn.click()
-            Thread.sleep(400L)
-        }
+        assertTrue("Expected Язык клавиатуры button on IME toolbar", langBtn.exists())
+        langBtn.click()
+        Thread.sleep(400L)
         composeRule.onNodeWithContentDescription("Поле проверки клавиатуры").performTextInput("ghbdtn")
         Thread.sleep(700L)
         snap("22_ime_en_suggestions.png")
 
         // Open Unicode 16.0 EmojiPickerView drawer
         val emojiBtn = uiDevice.findObject(UiSelector().description("Эмодзи"))
-        if (emojiBtn.exists()) {
-            emojiBtn.click()
-            Thread.sleep(1000L)
-        }
+        assertTrue("Expected Эмодзи button on IME toolbar", emojiBtn.exists())
+        emojiBtn.click()
+        Thread.sleep(1_500L)
         snap("23_ime_emoji_unicode16.png")
 
         // Seed clipboard entries and open Clipboard panel
@@ -446,18 +458,16 @@ class VoxGlassEmulatorVerificationTest {
         app.clipboardHistoryStore.addClip("VoxGlass · офлайн клавиатура RU/EN", nowMs = System.currentTimeMillis() - 5_000L)
         app.clipboardHistoryStore.entries.value.firstOrNull()?.let { app.clipboardHistoryStore.togglePin(it.id) }
         val clipBtn = uiDevice.findObject(UiSelector().description("Буфер обмена"))
-        if (clipBtn.exists()) {
-            clipBtn.click()
-            Thread.sleep(700L)
-        }
+        assertTrue("Expected Буфер обмена button on IME toolbar", clipBtn.exists())
+        clipBtn.click()
+        Thread.sleep(700L)
         snap("24_ime_clipboard_panel.png")
 
         // Trigger animated voice stage from toolbar microphone button
         val micBtn = uiDevice.findObject(UiSelector().description("Голосовой ввод"))
-        if (micBtn.exists()) {
-            micBtn.click()
-            Thread.sleep(800L)
-        }
+        assertTrue("Expected Голосовой ввод button on IME toolbar", micBtn.exists())
+        micBtn.click()
+        Thread.sleep(800L)
         snap("25_ime_voice_hold_space.png")
 
         // Cancel voice stage and tap Settings directly inside keyboard toolbar -> verify navigation back to KeyboardSettingsScreen
@@ -467,10 +477,9 @@ class VoxGlassEmulatorVerificationTest {
             Thread.sleep(400L)
         }
         val kbSettingsBtn = uiDevice.findObject(UiSelector().description("Настройки клавиатуры"))
-        if (kbSettingsBtn.exists()) {
-            kbSettingsBtn.click()
-            Thread.sleep(600L)
-        }
+        assertTrue("Expected Настройки клавиатуры button on IME toolbar", kbSettingsBtn.exists())
+        kbSettingsBtn.click()
+        Thread.sleep(600L)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Клавиатура VoxGlass").assertIsDisplayed()
 

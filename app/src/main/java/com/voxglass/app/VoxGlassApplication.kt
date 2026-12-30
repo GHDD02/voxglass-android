@@ -45,7 +45,10 @@ class VoxGlassApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         runCatching {
-            val config = BundledEmojiCompatConfig(this).setReplaceAll(false)
+            val emojiExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "voxglass-emoji").apply { isDaemon = true }
+            }
+            val config = BundledEmojiCompatConfig(this, emojiExecutor).setReplaceAll(false)
             EmojiCompat.init(config)
         }
         modelInstaller = ModelInstaller(this)
