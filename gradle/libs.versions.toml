@@ -11,7 +11,7 @@ junit = "4.13.2"
 testExtJunit = "1.2.1"
 testRunner = "1.6.2"
 uiautomator = "2.3.0"
-emoji2 = "1.6.0"
+emoji2 = "1.7.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

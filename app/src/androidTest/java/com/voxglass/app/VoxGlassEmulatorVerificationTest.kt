@@ -116,6 +116,32 @@ class VoxGlassEmulatorVerificationTest {
         entries.joinToString(" ").ifBlank { "empty" }
     }.getOrDefault("error")
 
+    private fun waitForImeWindowNode(
+        timeoutMs: Long = 5_000L,
+        predicate: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean
+    ): Boolean {
+        enableInteractiveWindows()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val matched = runCatching {
+                fun scan(node: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
+                    if (node == null) return false
+                    if (predicate(node)) return true
+                    for (i in 0 until node.childCount) {
+                        if (scan(runCatching { node.getChild(i) }.getOrNull())) return true
+                    }
+                    return false
+                }
+                instrumentation.uiAutomation.windows
+                    .filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                    .any { w -> scan(w.root) }
+            }.getOrDefault(false)
+            if (matched) return true
+            Thread.sleep(150L)
+        }
+        return false
+    }
+
     private fun waitForImeDesc(desc: String, timeoutMs: Long = 5_000L): UiObject2? {
         enableInteractiveWindows()
         return uiDevice.wait(Until.findObject(By.desc(desc)), timeoutMs)
@@ -517,13 +543,15 @@ class VoxGlassEmulatorVerificationTest {
         val emojiBtn = waitForImeDesc("Эмодзи", 4_000L)
         assertTrue("Expected Эмодзи button on IME toolbar (IME windows: ${describeImeWindows()})", emojiBtn != null)
         emojiBtn!!.click()
-        val recentsHeader = waitForImeText("НЕДАВНИЕ", 5_000L)
-        val renderedEmoji = waitForImeDescContains("emoji", 3_000L) ?: waitForImeText("😀", 2_000L)
+        val recentsHeader = waitForImeWindowNode(5_000L) { it.text?.toString() == "НЕДАВНИЕ" }
+        val renderedEmoji = waitForImeWindowNode(4_000L) {
+            it.contentDescription?.toString()?.contains("emoji") == true || it.text?.toString() == "😀"
+        }
         Thread.sleep(700L)
         snap("23_ime_emoji_unicode16.png")
         assertTrue(
-            "Expected native Compose Unicode 16.0 Emoji drawer (recentsHeader=${recentsHeader != null}, renderedEmoji=${renderedEmoji != null}, tree=${describeImeTree()})",
-            recentsHeader != null && renderedEmoji != null
+            "Expected native Compose Unicode 16.0 Emoji drawer (recentsHeader=$recentsHeader, renderedEmoji=$renderedEmoji, tree=${describeImeTree()})",
+            recentsHeader && renderedEmoji
         )
 
         // Seed clipboard entries and open Clipboard panel

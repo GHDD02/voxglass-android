@@ -95,9 +95,13 @@ class EmojiCatalog {
             }.getOrDefault(emptyList())
             rawCategories = parsed
 
-            val compatReady = isEmojiCompatSucceeded()
-            if (compatReady) {
-                _categories.value = filterRenderableCategories(parsed)
+            val compat = succeededEmojiCompat()
+            if (compat != null) {
+                val paint = TextPaint()
+                _categories.value = filterRenderableCategories(parsed, compat, paint)
+                if (!hasSavedRecents) {
+                    _recents.value = filterStarterRecents(compat, paint)
+                }
             } else {
                 // Publish full Unicode 16.0 list immediately so nothing is stripped before EmojiCompat finishes loading
                 _categories.value = parsed
@@ -165,9 +169,13 @@ class EmojiCatalog {
         return (exactStarts + contains).distinct().take(limit)
     }
 
-    private fun isEmojiCompatSucceeded(): Boolean = runCatching {
-        EmojiCompat.isConfigured() && EmojiCompat.get().loadState == EmojiCompat.LOAD_STATE_SUCCEEDED
-    }.getOrDefault(false)
+    private fun succeededEmojiCompat(): EmojiCompat? = runCatching {
+        if (EmojiCompat.isConfigured() && EmojiCompat.get().loadState == EmojiCompat.LOAD_STATE_SUCCEEDED) {
+            EmojiCompat.get()
+        } else {
+            null
+        }
+    }.getOrNull()
 
     private fun registerEmojiCompatFilterCallback() {
         if (initCallbackRegistered) return
@@ -178,11 +186,17 @@ class EmojiCatalog {
             EmojiCompat.get().registerInitCallback(object : EmojiCompat.InitCallback() {
                 override fun onInitialized() {
                     Thread {
+                        val compat = succeededEmojiCompat() ?: return@Thread
                         val source = synchronized(this@EmojiCatalog) { rawCategories }
                         if (source.isEmpty()) return@Thread
-                        val filtered = filterRenderableCategories(source)
+                        val paint = TextPaint()
+                        val filtered = filterRenderableCategories(source, compat, paint)
+                        val starterFiltered = filterStarterRecents(compat, paint)
                         synchronized(this@EmojiCatalog) {
                             _categories.value = filtered
+                            if (!hasSavedRecents) {
+                                _recents.value = starterFiltered
+                            }
                         }
                     }.apply {
                         name = "voxglass-emoji-filter"
@@ -194,26 +208,29 @@ class EmojiCatalog {
         }
     }
 
-    private fun filterRenderableCategories(source: List<EmojiCategory>): List<EmojiCategory> {
-        val compat = runCatching {
-            if (EmojiCompat.isConfigured() && EmojiCompat.get().loadState == EmojiCompat.LOAD_STATE_SUCCEEDED) {
-                EmojiCompat.get()
-            } else {
-                null
-            }
-        }.getOrNull() ?: return source
-        val paint = TextPaint()
-
-        fun canRender(emoji: String): Boolean {
-            val match = runCatching {
-                compat.getEmojiMatch(emoji, Int.MAX_VALUE) == EmojiCompat.EMOJI_SUPPORTED
+    private fun canRenderEmoji(compat: EmojiCompat?, paint: TextPaint, emoji: String): Boolean {
+        val match = compat?.let {
+            runCatching {
+                it.getEmojiMatch(emoji, Int.MAX_VALUE) == EmojiCompat.EMOJI_SUPPORTED
             }.getOrDefault(false)
-            return match || runCatching { PaintCompat.hasGlyph(paint, emoji) }.getOrDefault(false)
-        }
+        } ?: false
+        return match || runCatching { PaintCompat.hasGlyph(paint, emoji) }.getOrDefault(false)
+    }
 
+    private fun filterStarterRecents(compat: EmojiCompat?, paint: TextPaint): List<String> {
+        val filtered = DEFAULT_STARTER_POOL.filter { canRenderEmoji(compat, paint, it) }.take(18)
+        return filtered.ifEmpty { DEFAULT_STARTER_EMOJIS }
+    }
+
+    private fun filterRenderableCategories(
+        source: List<EmojiCategory>,
+        compat: EmojiCompat?,
+        paint: TextPaint
+    ): List<EmojiCategory> {
+        if (compat == null) return source
         return source.mapNotNull { category ->
             val items = category.items.mapNotNull { item ->
-                val validVariants = item.variants.filter { canRender(it) }
+                val validVariants = item.variants.filter { canRenderEmoji(compat, paint, it) }
                 if (validVariants.isEmpty()) {
                     null
                 } else {
@@ -233,10 +250,13 @@ class EmojiCatalog {
         private const val SEP_KV = "\u001E"
         private const val MAX_RECENTS = 27
 
-        val DEFAULT_STARTER_EMOJIS: List<String> = listOf(
+        val DEFAULT_STARTER_POOL: List<String> = listOf(
             "😀", "😂", "🥰", "😍", "🔥", "❤️", "👍", "🙏", "🎉",
-            "✨", "😎", "🥳", "🤝", "💯", "🫨", "🐦\u200D🔥", "🙂\u200D↔️", "🫩"
+            "✨", "😎", "🥳", "🤝", "💯", "🫨", "🐦\u200D🔥", "🙂\u200D↔️", "🫩",
+            "🚀", "💎"
         )
+
+        val DEFAULT_STARTER_EMOJIS: List<String> = DEFAULT_STARTER_POOL.take(18)
 
         val CATEGORY_META: List<Triple<String, String, String>> = listOf(
             Triple("emotions", "Смайлы и эмоции", "😀"),
