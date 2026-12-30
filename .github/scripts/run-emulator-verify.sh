@@ -123,6 +123,10 @@ echo "Real-production IME smoke test PASSED (open + type + reopen, zero crashes)
 
 adb shell am force-stop com.voxglass.app
 adb shell rm -f /sdcard/prod_ui.xml
+# Android 14 resets default_input_method when the active IME package is force-stopped
+adb shell ime enable "$IME_ID"
+adb shell ime set "$IME_ID"
+echo "default_input_method_before_inst=$(adb shell settings get secure default_input_method | tr -d '\r')"
 adb logcat -c || true
 
 set +e
