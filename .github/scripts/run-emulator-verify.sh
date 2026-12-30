@@ -40,6 +40,91 @@ adb shell ime enable "$IME_ID"
 adb shell ime set "$IME_ID"
 echo "default_input_method=$(adb shell settings get secure default_input_method | tr -d '\r')"
 
+echo "=== Real-production IME smoke test (NO AndroidComposeTestRule) ==="
+adb logcat -c || true
+adb shell am start -W -n com.voxglass.app/.ime.KeyboardSettingsActivity
+
+FIELD_COORDS=""
+for attempt in $(seq 1 12); do
+  adb shell uiautomator dump /sdcard/prod_ui.xml >/dev/null 2>&1 || true
+  FIELD_COORDS=$(adb shell cat /sdcard/prod_ui.xml 2>/dev/null | python3 -c '
+import re, sys, xml.etree.ElementTree as ET
+raw = sys.stdin.read().strip()
+if not raw:
+    sys.exit(0)
+try:
+    root = ET.fromstring(raw)
+except Exception:
+    sys.exit(0)
+for node in root.iter("node"):
+    if node.attrib.get("content-desc") == "Поле проверки клавиатуры":
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            print(f"{(x1+x2)//2} {(y1+y2)//2}")
+            break
+' || true)
+  if [ -n "$FIELD_COORDS" ]; then
+    echo "Found test input field at ($FIELD_COORDS) on attempt $attempt"
+    break
+  fi
+  sleep 1
+done
+
+if [ -z "$FIELD_COORDS" ]; then
+  echo "ERROR: Could not locate Поле проверки клавиатуры in production UI dump!"
+  adb shell cat /sdcard/prod_ui.xml || true
+  adb logcat -d -v time | grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" | tail -n 80 || true
+  exit 1
+fi
+
+read -r CX CY <<< "$FIELD_COORDS"
+adb shell input tap "$CX" "$CY"
+sleep 2.5
+
+if ! adb shell dumpsys input_method | grep -q "mInputShown=true"; then
+  echo "ERROR: VoxGlassImeService did NOT show (mInputShown!=true) in production!"
+  adb shell dumpsys input_method | head -n 80 || true
+  adb logcat -d -v time | grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" | tail -n 80 || true
+  exit 1
+fi
+
+if adb logcat -d -v time | grep -E -B2 -A6 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | grep -qE "com\.voxglass\.app|VoxGlassImeService|ViewTreeLifecycleOwner not found"; then
+  echo "ERROR: Production crash detected when opening VoxGlassImeService!"
+  adb logcat -d -v time | grep -E -B2 -A15 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | tail -n 100 || true
+  exit 1
+fi
+
+adb shell input tap 540 1900 && sleep 0.3
+adb shell input tap 380 1750 && sleep 0.3
+adb shell input tap 700 1900 && sleep 0.8
+adb exec-out screencap -p > emulator-screenshots/00_real_prod_ime_no_test_rule.png
+PROD_SHOT_BYTES=$(wc -c < emulator-screenshots/00_real_prod_ime_no_test_rule.png)
+echo "Captured 00_real_prod_ime_no_test_rule.png (${PROD_SHOT_BYTES} bytes)"
+test "$PROD_SHOT_BYTES" -gt 10240
+
+# Test dismiss & reopen (exercises onWindowShown without onStartInputView)
+adb shell input keyevent KEYCODE_BACK
+sleep 1.5
+adb shell input tap "$CX" "$CY"
+sleep 2
+if ! adb shell dumpsys input_method | grep -q "mInputShown=true"; then
+  echo "ERROR: VoxGlassImeService did NOT reopen on second tap (onWindowShown)!"
+  adb shell dumpsys input_method | head -n 80 || true
+  adb logcat -d -v time | grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" | tail -n 80 || true
+  exit 1
+fi
+if adb logcat -d -v time | grep -E -B2 -A6 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | grep -qE "com\.voxglass\.app|VoxGlassImeService|ViewTreeLifecycleOwner not found"; then
+  echo "ERROR: Production crash detected on reopen!"
+  adb logcat -d -v time | grep -E -B2 -A15 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | tail -n 100 || true
+  exit 1
+fi
+echo "Real-production IME smoke test PASSED (open + type + reopen, zero crashes)!"
+
+adb shell am force-stop com.voxglass.app
+adb shell rm -f /sdcard/prod_ui.xml
+adb logcat -c || true
+
 set +e
 adb shell am instrument -w \
   -e class com.voxglass.app.VoxGlassEmulatorVerificationTest \

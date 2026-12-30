@@ -2,11 +2,11 @@
 
 Офлайн-приложение для преобразования речи в текст, **построчных плавающих субтитров** и **полноценной автономной клавиатуры RU/EN** на **Android 8–15** (Kotlin + Jetpack Compose + Rust/C JNI) на базе движка [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) и официальных нейросетей [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) с **Hugging Face**.
 
-> **Текущая версия: `v1.2.1`** — [Скачать APK (GitHub Releases)](https://github.com/GHDD02/voxglass-android/releases/latest)
+> **Текущая версия: `v1.2.2`** — [Скачать APK (GitHub Releases)](https://github.com/GHDD02/voxglass-android/releases/latest)
 
 ## Возможности
 
-### Автономная клавиатура VoxGlass (`v1.2.0–v1.2.1`)
+### Автономная клавиатура VoxGlass (`v1.2.0–v1.2.2`)
 - **Стиль Arctic Frosted Glass (Тёмная / Светлая / Авто)** — 100% офлайн (без разрешения `INTERNET`), строго **русский (`ru`) и английский (`en`)**.
 - **Эталонная геометрия `321 dp`**: верхняя панель `45 dp`, отступы `8 dp`, цифровой ряд `36 dp` (`1–0`), 4 основных ряда по `45 dp`, межстрочный зазор `11 dp`, боковые поля `4 dp`, зазор клавиш `3.5 dp`, скругление `9 dp` (плюс пресеты высоты `90% / 100% / 110%`, компактный ландшафт и режим одной руки).
 - **Голосовой ввод TinyASR прямо с клавиатуры**: удержание пробела (`380 мс`) или кнопка микрофона запускают анимированную волну **Arctic Aurora** со свайпом вверх для закрепления (`🔒`), быстрой пунктуацией, гарантированной отправкой после фиксации текста (`pendingSendAfterVoice`), fallback `VOICE_RECOGNITION → MIC`, отложенной загрузкой модели с автовыгрузкой через 3 мин простоя и координацией через `VoiceInputArbiter`.
@@ -61,7 +61,7 @@
    - Собирает `libtinyasr_jni.so` (включая `audio_dsp.c` и `language_gate.c`) с выравниванием страниц `16 KB` для Android 15+.
    - Запускает **53 unit-теста**, `lintDebug`, сборку APK и обязательный Release APK Gate (4 модели внутри, `0x4000` ELF alignment, 21 JNI-экспорт, `zipalign -c -P 16 4`, `apksigner verify`), затем публикует релиз по тегу `v*`.
 2. [`.github/workflows/emulator-verify.yml`](.github/workflows/emulator-verify.yml):
-   - Кросс-компилирует `x86_64` `libtinyasr.a` + `libtinyasr_jni.so`, запускает реальный KVM-ускоренный **Android 14 (API 34, Pixel 6)** эмулятор (`VoxGlassEmulatorVerificationTest`), проверяет загрузку нейросетей Hugging Face, нативный DSP, ввод в `HotwordsSheet`, плавающую кнопку, прозрачные субтитры в портрете и настоящем альбомном режиме (`2400×1080`), **автономную клавиатуру VoxGlass (тёмная/светлая темы, переключение RU→EN, `ghbdtn → привет`, эмодзи Unicode 16.0, буфер обмена, голосовой режим, настройки)**, сохраняет **26 скриншотов** и проверяет `logcat.txt` на отсутствие крашей и предупреждений `WindowManager`.
+   - Кросс-компилирует `x86_64` `libtinyasr.a` + `libtinyasr_jni.so`, запускает реальный KVM-ускоренный **Android 14 (API 34, Pixel 6)** эмулятор: сначала выполняет **production smoke-тест IME без `AndroidComposeTestRule`** (открытие, ввод клавишами, закрытие `BACK` и повторное открытие `onWindowShown()`, снимок `00_real_prod_ime_no_test_rule.png`), затем `VoxGlassEmulatorVerificationTest` (нейросети Hugging Face, нативный DSP, `HotwordsSheet`, плавающая кнопка, прозрачные субтитры в портрете и `2400×1080` ландшафте, клавиатура VoxGlass, `ghbdtn → привет`, эмодзи Unicode 16.0, буфер обмена, голосовой режим, настройки), сохраняет **27 скриншотов** и проверяет `logcat.txt` на отсутствие крашей и предупреждений `WindowManager`.
 
 ## Локальная проверка (без NDK)
 

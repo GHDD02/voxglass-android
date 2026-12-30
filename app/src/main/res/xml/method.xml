@@ -7,7 +7,7 @@
         android:icon="@mipmap/ic_launcher"
         android:imeSubtypeLocale="ru_RU"
         android:imeSubtypeMode="keyboard"
-        android:isAsciiCapable="false"
+        android:isAsciiCapable="true"
         android:label="@string/ime_subtype_ru" />
 
     <subtype

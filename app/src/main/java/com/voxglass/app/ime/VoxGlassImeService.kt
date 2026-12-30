@@ -85,10 +85,21 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         captureLatestClipIfAllowed()
     }
 
+    private fun attachLifecycleOwners(rootView: View? = rootFrame) {
+        window?.window?.decorView?.let { decor ->
+            lifecycleOwner.attachTo(decor)
+            decor.findViewById<View>(android.R.id.content)?.let { content ->
+                lifecycleOwner.attachTo(content)
+            }
+        }
+        rootView?.let { lifecycleOwner.attachTo(it) }
+    }
+
     override fun onCreate() {
         super.onCreate()
         app = application as VoxGlassApplication
         lifecycleOwner = ImeLifecycleOwner()
+        attachLifecycleOwners()
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboardManager.addPrimaryClipChangedListener(clipListener)
 
@@ -115,7 +126,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        lifecycleOwner.attachTo(root)
+        attachLifecycleOwners(root)
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -355,6 +366,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        attachLifecycleOwners()
         lifecycleOwner.onShow()
         inspectEditorInfo(info)
         activePanel.value = ImeActivePanel.KEYS
@@ -369,6 +381,17 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         syncBodyVisibility()
         updateAutoCap()
         refreshWordAndSuggestions()
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        attachLifecycleOwners()
+        lifecycleOwner.onShow()
+    }
+
+    override fun onEvaluateInputViewShown(): Boolean {
+        super.onEvaluateInputViewShown()
+        return true
     }
 
     override fun onUpdateSelection(
@@ -460,10 +483,12 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         val dark = resolveDarkTheme(settings)
         isDarkState.value = dark
 
-        window?.window?.let { win ->
-            @Suppress("DEPRECATION")
-            win.navigationBarColor = if (dark) 0xFF06111C.toInt() else 0xFFF3F8FC.toInt()
-            WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightNavigationBars = !dark
+        runCatching {
+            window?.window?.let { win ->
+                @Suppress("DEPRECATION")
+                win.navigationBarColor = if (dark) 0xFF06111C.toInt() else 0xFFF3F8FC.toInt()
+                WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightNavigationBars = !dark
+            }
         }
 
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE

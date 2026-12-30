@@ -33,6 +33,7 @@ class ImeLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStor
         get() = store
 
     fun attachTo(view: View) {
+        if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
         if (!attached) {
             savedStateController.performAttach()
             savedStateController.performRestore(null)
@@ -47,10 +48,11 @@ class ImeLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStor
     }
 
     fun onShow() {
-        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
-            lifecycleRegistry.currentState = Lifecycle.State.STARTED
-            lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
+        if (lifecycleRegistry.currentState == Lifecycle.State.INITIALIZED) {
+            lifecycleRegistry.currentState = Lifecycle.State.CREATED
         }
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
     }
 
     fun onHide() {

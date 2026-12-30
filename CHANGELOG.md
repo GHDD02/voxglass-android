@@ -1,5 +1,20 @@
 # История изменений VoxGlass
 
+## [1.2.2] — 2026-12-30
+
+### Критическое исправление запуска клавиатуры на реальных устройствах
+- **Причина сбоя в `v1.2.0–v1.2.1`**: `ImeLifecycleOwner` привязывался только к внутреннему `root` (`FrameLayout`), тогда как в реальном окне Android `SoftInputWindow` Compose `WindowRecomposer` ищет `ViewTreeLifecycleOwner` выше по дереву (`DecorView` / `android.R.id.content`). На реальных телефонах это вызывало `IllegalStateException: ViewTreeLifecycleOwner not found` до открытия клавиатуры (в тестах проблему скрывал `AndroidComposeTestRule`).
+- **`VoxGlassImeService` и `ImeLifecycleOwner`**:
+  - добавлен метод `attachLifecycleOwners()` — привязка `ViewTreeLifecycleOwner`, `SavedStateRegistryOwner` и `ViewModelStoreOwner` одновременно к `window.decorView`, `android.R.id.content` и `root` в `onCreate()`, `onCreateInputView()`, `onStartInputView()` и `onWindowShown()`;
+  - добавлены защиты от состояния `DESTROYED` и корректный переход `INITIALIZED → CREATED → RESUMED` в `onShow()`;
+  - добавлен `onWindowShown()` для возобновления Compose Recomposer при повторном тапе по тому же полю без `onStartInputView()`;
+  - переопределён `onEvaluateInputViewShown() = true` (клавиатура не подавляется при подключённых Bluetooth/HID-аксессуарах);
+  - настройка цвета навигационной панели обёрнута в `runCatching` для безопасности на прошивках MIUI / HyperOS / OneUI и Android 8–10.
+- **`method.xml`**: установлен `android:isAsciiCapable="true"` для обоих подтипов (`ru_RU` и `en_US`), чтобы Android не скрывал клавиатуру в полях паролей, email и URL.
+
+### Верификация на эмуляторе без `AndroidComposeTestRule`
+- **`.github/scripts/run-emulator-verify.sh`**: добавлен **реальный production smoke-тест** ДО запуска `am instrument` — запуск `KeyboardSettingsActivity`, тап по полю проверки, проверка `mInputShown=true`, отсутствие `FATAL EXCEPTION` / `ViewTreeLifecycleOwner`, реальные нажатия клавиш, снимок `00_real_prod_ime_no_test_rule.png`, закрытие (`BACK`) и повторное открытие (`onWindowShown()`). Всего **27 скриншотов**.
+
 ## [1.2.1] — 2026-12-30
 
 ### Исправления глубокого аудита клавиатуры и голосового ввода
