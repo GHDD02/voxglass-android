@@ -40,7 +40,41 @@ adb shell ime enable "$IME_ID"
 adb shell ime set "$IME_ID"
 echo "default_input_method=$(adb shell settings get secure default_input_method | tr -d '\r')"
 
+set +e
+adb shell am instrument -w \
+  -e class com.voxglass.app.VoxGlassEmulatorVerificationTest \
+  com.voxglass.app.test/androidx.test.runner.AndroidJUnitRunner \
+  | tee emulator-screenshots/instrumentation.txt
+INST_RC=${PIPESTATUS[0]}
+set -e
+
+echo "=== Listing emulator_shots on device ==="
+adb shell ls -la /sdcard/Android/data/com.voxglass.app/files/emulator_shots/ || true
+adb pull /sdcard/Android/data/com.voxglass.app/files/emulator_shots/. emulator-screenshots/ || true
+adb logcat -d -v time > emulator-screenshots/logcat.txt || true
+ls -lh emulator-screenshots/
+
+if [ "$INST_RC" -ne 0 ]; then
+  echo "INSTRUMENTATION COMMAND FAILED (rc=$INST_RC)"
+  exit "$INST_RC"
+fi
+
+if ! grep -q "OK (1 test)" emulator-screenshots/instrumentation.txt; then
+  echo "INSTRUMENTATION TEST DID NOT REPORT OK (1 test)!"
+  exit 1
+fi
+
+if grep -E -B2 -A8 "FATAL EXCEPTION|UnsatisfiedLinkError|NoSuchMethodError|ANR in" emulator-screenshots/logcat.txt | grep -qE "com\.voxglass\.app|libtinyasr|VoxGlass"; then
+  echo "VOXGLASS CRASH DETECTED IN EMULATOR LOGCAT!"
+  grep -E -B2 -A15 "FATAL EXCEPTION|UnsatisfiedLinkError|NoSuchMethodError|ANR in" emulator-screenshots/logcat.txt || true
+  exit 1
+fi
+
 echo "=== Real-production IME smoke test (NO AndroidComposeTestRule) ==="
+adb shell am force-stop com.voxglass.app
+adb shell ime enable "$IME_ID"
+adb shell ime set "$IME_ID"
+echo "default_input_method_prod=$(adb shell settings get secure default_input_method | tr -d '\r')"
 adb logcat -c || true
 adb shell am start -W -n com.voxglass.app/.ime.KeyboardSettingsActivity
 
@@ -74,7 +108,8 @@ done
 if [ -z "$FIELD_COORDS" ]; then
   echo "ERROR: Could not locate Поле проверки клавиатуры in production UI dump!"
   adb shell cat /sdcard/prod_ui.xml || true
-  adb logcat -d -v time | grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" | tail -n 80 || true
+  adb logcat -d -v time > emulator-screenshots/prod_smoke_logcat.txt || true
+  grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" emulator-screenshots/prod_smoke_logcat.txt | tail -n 80 || true
   exit 1
 fi
 
@@ -85,13 +120,15 @@ sleep 2.5
 if ! adb shell dumpsys input_method | grep -q "mInputShown=true"; then
   echo "ERROR: VoxGlassImeService did NOT show (mInputShown!=true) in production!"
   adb shell dumpsys input_method | head -n 80 || true
-  adb logcat -d -v time | grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" | tail -n 80 || true
+  adb logcat -d -v time > emulator-screenshots/prod_smoke_logcat.txt || true
+  grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" emulator-screenshots/prod_smoke_logcat.txt | tail -n 80 || true
   exit 1
 fi
 
-if adb logcat -d -v time | grep -E -B2 -A6 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | grep -qE "com\.voxglass\.app|VoxGlassImeService|ViewTreeLifecycleOwner not found"; then
+adb logcat -d -v time > emulator-screenshots/prod_smoke_logcat.txt || true
+if grep -E -B2 -A6 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" emulator-screenshots/prod_smoke_logcat.txt | grep -qE "com\.voxglass\.app|VoxGlassImeService|ViewTreeLifecycleOwner not found"; then
   echo "ERROR: Production crash detected when opening VoxGlassImeService!"
-  adb logcat -d -v time | grep -E -B2 -A15 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | tail -n 100 || true
+  grep -E -B2 -A15 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" emulator-screenshots/prod_smoke_logcat.txt | tail -n 100 || true
   exit 1
 fi
 
@@ -108,55 +145,19 @@ adb shell input keyevent KEYCODE_BACK
 sleep 1.5
 adb shell input tap "$CX" "$CY"
 sleep 2
+adb logcat -d -v time > emulator-screenshots/prod_smoke_logcat.txt || true
 if ! adb shell dumpsys input_method | grep -q "mInputShown=true"; then
   echo "ERROR: VoxGlassImeService did NOT reopen on second tap (onWindowShown)!"
   adb shell dumpsys input_method | head -n 80 || true
-  adb logcat -d -v time | grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" | tail -n 80 || true
+  grep -iE "FATAL|ViewTreeLifecycleOwner|voxglass" emulator-screenshots/prod_smoke_logcat.txt | tail -n 80 || true
   exit 1
 fi
-if adb logcat -d -v time | grep -E -B2 -A6 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | grep -qE "com\.voxglass\.app|VoxGlassImeService|ViewTreeLifecycleOwner not found"; then
+if grep -E -B2 -A6 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" emulator-screenshots/prod_smoke_logcat.txt | grep -qE "com\.voxglass\.app|VoxGlassImeService|ViewTreeLifecycleOwner not found"; then
   echo "ERROR: Production crash detected on reopen!"
-  adb logcat -d -v time | grep -E -B2 -A15 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" | tail -n 100 || true
+  grep -E -B2 -A15 "FATAL EXCEPTION|ViewTreeLifecycleOwner not found" emulator-screenshots/prod_smoke_logcat.txt | tail -n 100 || true
   exit 1
 fi
-echo "Real-production IME smoke test PASSED (open + type + reopen, zero crashes)!"
 
-adb shell am force-stop com.voxglass.app
 adb shell rm -f /sdcard/prod_ui.xml
-# Android 14 resets default_input_method when the active IME package is force-stopped
-adb shell ime enable "$IME_ID"
-adb shell ime set "$IME_ID"
-echo "default_input_method_before_inst=$(adb shell settings get secure default_input_method | tr -d '\r')"
-adb logcat -c || true
-
-set +e
-adb shell am instrument -w \
-  -e class com.voxglass.app.VoxGlassEmulatorVerificationTest \
-  com.voxglass.app.test/androidx.test.runner.AndroidJUnitRunner \
-  | tee emulator-screenshots/instrumentation.txt
-INST_RC=${PIPESTATUS[0]}
-set -e
-
-echo "=== Listing emulator_shots on device ==="
-adb shell ls -la /sdcard/Android/data/com.voxglass.app/files/emulator_shots/ || true
-adb pull /sdcard/Android/data/com.voxglass.app/files/emulator_shots/. emulator-screenshots/ || true
-adb logcat -d -v time > emulator-screenshots/logcat.txt || true
-ls -lh emulator-screenshots/
-
-if [ "$INST_RC" -ne 0 ]; then
-  echo "INSTRUMENTATION COMMAND FAILED (rc=$INST_RC)"
-  exit "$INST_RC"
-fi
-
-if ! grep -q "OK (1 test)" emulator-screenshots/instrumentation.txt; then
-  echo "INSTRUMENTATION TEST DID NOT REPORT OK (1 test)!"
-  exit 1
-fi
-
-if grep -E -B2 -A8 "FATAL EXCEPTION|UnsatisfiedLinkError|NoSuchMethodError|ANR in" emulator-screenshots/logcat.txt | grep -qE "com\.voxglass\.app|libtinyasr|VoxGlass"; then
-  echo "VOXGLASS CRASH DETECTED IN EMULATOR LOGCAT!"
-  grep -E -B2 -A15 "FATAL EXCEPTION|UnsatisfiedLinkError|NoSuchMethodError|ANR in" emulator-screenshots/logcat.txt || true
-  exit 1
-fi
-
+echo "Real-production IME smoke test PASSED (open + type + reopen, zero crashes)!"
 echo "Android 14 Emulator verification PASSED with zero VoxGlass crashes!"
