@@ -339,7 +339,7 @@ private fun ToolbarIconChip(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = desc,
+            contentDescription = null,
             tint = if (active) palette.accentText else palette.inkSoft,
             modifier = Modifier.size(19.dp)
         )
@@ -364,7 +364,7 @@ private fun ToolbarMicButton(
     ) {
         Icon(
             imageVector = Icons.Rounded.Mic,
-            contentDescription = "Голосовой ввод",
+            contentDescription = null,
             tint = if (active) palette.coralText else palette.accentText,
             modifier = Modifier.size(19.dp)
         )
@@ -809,6 +809,10 @@ fun ImeEmojiDrawer(
                                     if (isDark) R.style.Theme_VoxGlass_EmojiPicker_Dark else R.style.Theme_VoxGlass_EmojiPicker_Light
                                 )
                                 EmojiPickerView(themed).apply {
+                                    layoutParams = android.view.ViewGroup.LayoutParams(
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
                                     emojiGridColumns = 8
                                     setOnEmojiPickedListener { item ->
                                         onInsert(item.emoji)
@@ -1072,9 +1076,9 @@ fun ImeTextEditPanel(
                 modifier = Modifier.weight(1.45f).fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                EditActionTile(Icons.Rounded.KeyboardArrowUp, "Вверх", Modifier.weight(1f).fillMaxWidth(), onMoveUp)
+                EditActionTile(Icons.Rounded.KeyboardArrowUp, "Вверх", Modifier.weight(1f).fillMaxWidth(), onClick = onMoveUp)
                 Row(modifier = Modifier.weight(1.1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EditActionTile(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Влево", Modifier.weight(1f).fillMaxHeight(), onMoveLeft)
+                    EditActionTile(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Влево", Modifier.weight(1f).fillMaxHeight(), onClick = onMoveLeft)
                     EditActionTile(
                         icon = null,
                         label = if (selecting) "Выкл" else "Выбор",
@@ -1082,9 +1086,9 @@ fun ImeTextEditPanel(
                         active = selecting,
                         onClick = onToggleSelect
                     )
-                    EditActionTile(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Вправо", Modifier.weight(1f).fillMaxHeight(), onMoveRight)
+                    EditActionTile(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Вправо", Modifier.weight(1f).fillMaxHeight(), onClick = onMoveRight)
                 }
-                EditActionTile(Icons.Rounded.KeyboardArrowDown, "Вниз", Modifier.weight(1f).fillMaxWidth(), onMoveDown)
+                EditActionTile(Icons.Rounded.KeyboardArrowDown, "Вниз", Modifier.weight(1f).fillMaxWidth(), onClick = onMoveDown)
             }
 
             // Clipboard & jumps column

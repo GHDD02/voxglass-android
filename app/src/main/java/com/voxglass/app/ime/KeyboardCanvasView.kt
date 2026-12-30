@@ -229,6 +229,27 @@ class KeyboardCanvasView(context: Context) : View(context) {
         }
     }
 
+    private val selfLoc = IntArray(2)
+    private val popupLoc = IntArray(2)
+    private val mappedRect = RectF()
+
+    private fun mapRectToPopup(src: RectF): RectF {
+        val overlay = popupOverlay ?: return src
+        getLocationInWindow(selfLoc)
+        overlay.getLocationInWindow(popupLoc)
+        val dx = (selfLoc[0] - popupLoc[0]).toFloat()
+        val dy = (selfLoc[1] - popupLoc[1]).toFloat()
+        mappedRect.set(src.left + dx, src.top + dy, src.right + dx, src.bottom + dy)
+        return mappedRect
+    }
+
+    private fun mapXToPopup(x: Float): Float {
+        val overlay = popupOverlay ?: return x
+        getLocationInWindow(selfLoc)
+        overlay.getLocationInWindow(popupLoc)
+        return x + (selfLoc[0] - popupLoc[0]).toFloat()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val actionIdx = event.actionIndex
@@ -249,13 +270,13 @@ class KeyboardCanvasView(context: Context) : View(context) {
                 when (key.def.type) {
                     KeyType.CHAR, KeyType.COMMA, KeyType.PERIOD -> {
                         if (showKeyPopup) {
-                            popupOverlay?.showKeyPreview(key.def.label, key.rect)
+                            popupOverlay?.showKeyPreview(key.def.label, mapRectToPopup(key.rect))
                         }
                         if (key.def.altChars.isNotEmpty()) {
                             scheduleLongPress(pId, LONG_PRESS_ALT_MS) {
                                 val st = pointers[pId] ?: return@scheduleLongPress
                                 st.longPressHandled = true
-                                popupOverlay?.showAltPopup(st.key.def.altChars, st.key.rect)
+                                popupOverlay?.showAltPopup(st.key.def.altChars, mapRectToPopup(st.key.rect))
                                 performKeyFeedback()
                             }
                         }
@@ -268,7 +289,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
                                 if (st.spaceTrackpadActive || st.spaceLangSwitched) return@scheduleLongPress
                                 st.spaceVoiceActive = true
                                 st.longPressHandled = true
-                                popupOverlay?.showSpaceLockHint(st.key.rect, false)
+                                popupOverlay?.showSpaceLockHint(mapRectToPopup(st.key.rect), false)
                                 performKeyFeedback()
                                 listener?.onSpaceHoldVoiceStart()
                             }
@@ -302,7 +323,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
                                 val hoverLock = slideUp >= dp(42f)
                                 if (hoverLock != st.spaceLockHovered) {
                                     st.spaceLockHovered = hoverLock
-                                    popupOverlay?.showSpaceLockHint(st.key.rect, hoverLock)
+                                    popupOverlay?.showSpaceLockHint(mapRectToPopup(st.key.rect), hoverLock)
                                     listener?.onSpaceHoldVoiceLockHover(hoverLock)
                                     if (hoverLock) performKeyFeedback()
                                 }
@@ -339,7 +360,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
 
                         KeyType.CHAR, KeyType.COMMA, KeyType.PERIOD -> {
                             if (st.longPressHandled && st.key.def.altChars.isNotEmpty()) {
-                                popupOverlay?.updateAltSelection(x)
+                                popupOverlay?.updateAltSelection(mapXToPopup(x))
                             }
                         }
 

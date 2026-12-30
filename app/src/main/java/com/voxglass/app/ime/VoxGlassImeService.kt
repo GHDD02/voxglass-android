@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.WindowCompat
 import com.voxglass.app.MainActivity
 import com.voxglass.app.VoxGlassApplication
 import com.voxglass.app.engine.VoiceInputArbiter
@@ -132,7 +133,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
                         language = lang,
                         activePanel = panel,
                         suggestions = suggs,
-                        showSuggestionsBar = kbSettings.showSuggestions && !isPasswordField && currentWord.isNotEmpty(),
+                        showSuggestionsBar = kbSettings.showSuggestions && !isPasswordField && suggs.isNotEmpty(),
                         undoWordLabel = undo,
                         quickPasteEntry = paste,
                         heightDp = geom.toolbarHeightDp,
@@ -443,25 +444,27 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         }
     }
 
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
     private fun syncThemeAndCanvas() {
         val settings = app.keyboardSettingsStore.settings.value
         val dark = resolveDarkTheme(settings)
         isDarkState.value = dark
 
+        window?.window?.let { win ->
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = if (dark) 0xFF06111C.toInt() else 0xFFF3F8FC.toInt()
+            WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightNavigationBars = !dark
+        }
+
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val page = currentPage.value
-        val showNumbers = settings.showNumberRow && page != KeyboardPage.NUMPAD
-        val mainRows = when (page) {
-            KeyboardPage.NUMPAD -> 4
-            KeyboardPage.LETTERS -> 4
-            KeyboardPage.SYMBOLS_1, KeyboardPage.SYMBOLS_2 -> 4
-        }
-        val effectiveShowNumbers = showNumbers && page != KeyboardPage.NUMPAD
+        val effectiveShowNumbers = settings.showNumberRow && page != KeyboardPage.NUMPAD
         val geom = KeyboardGeometry.compute(
             showNumberRow = effectiveShowNumbers,
             heightPreset = settings.heightPreset,
             isLandscape = isLandscape,
-            mainRowCount = if (page == KeyboardPage.NUMPAD) 4 else 4
+            mainRowCount = 4
         )
         geometryState.value = geom
 
@@ -474,13 +477,15 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
             }
         )
 
+        val curShift = shiftState.value
+        val curEnter = enterAction.value
         val rows = KeyboardLayouts.buildRows(
             language = currentLanguage.value,
             page = page,
             showNumberRow = effectiveShowNumbers,
             separateYoKey = settings.separateYoKey,
-            shiftState = shiftState.value,
-            enterAction = enterAction.value,
+            shiftState = curShift,
+            enterAction = curEnter,
             isUrlField = isUrlField,
             isEmailField = isEmailField
         )
@@ -491,7 +496,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
             soundEnabled = settings.soundEnabled
             holdSpaceVoiceEnabled = settings.holdSpaceVoiceEnabled
             spacebarSwipeAction = settings.spacebarSwipeAction
-            updateState(rows, geom, shiftState.value, enterAction.value, dark)
+            updateState(rows, geom, curShift, curEnter, dark)
         }
         popupOverlay?.isDarkTheme = dark
 
@@ -502,7 +507,9 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
 
     private fun syncBodyVisibility() {
         val showKeys = activePanel.value == ImeActivePanel.KEYS
-        keyboardCanvas?.visibility = if (showKeys) View.VISIBLE else View.INVISIBLE
+        val keepTouchAlive = voiceStartedByHold && activePanel.value == ImeActivePanel.VOICE
+        keyboardCanvas?.visibility = if (showKeys || keepTouchAlive) View.VISIBLE else View.INVISIBLE
+        keyboardCanvas?.alpha = if (showKeys) 1f else 0f
         panelOverlayView?.visibility = if (showKeys) View.GONE else View.VISIBLE
         if (!showKeys) popupOverlay?.clearAll()
     }

@@ -436,7 +436,7 @@ fun KeyboardSettingsScreen(
                                 val selected = settings.defaultLanguage == code
                                 GlassPill(
                                     selected = selected,
-                                    onClick = { onUpdateSettings { it.copy(defaultLanguage = code) } }
+                                    onClick = { onUpdateSettings { it.copy(defaultLanguage = code, lastActiveLanguage = code) } }
                                 ) {
                                     Text(
                                         text = label,
