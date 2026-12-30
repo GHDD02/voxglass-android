@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -45,6 +46,7 @@ import com.voxglass.app.data.ExportFormat
 import com.voxglass.app.data.ExportFormatter
 import com.voxglass.app.data.TranscriptSource
 import com.voxglass.app.engine.ModelInstallState
+import com.voxglass.app.ime.VoxGlassImeService
 import com.voxglass.app.overlay.OverlayService
 import com.voxglass.app.ui.MainViewModel
 import com.voxglass.app.ui.components.AppTab
@@ -56,7 +58,9 @@ import com.voxglass.app.ui.dialogs.HotwordsSheet
 import com.voxglass.app.ui.dialogs.QualitySettingsSheet
 import com.voxglass.app.ui.screens.FilesScreen
 import com.voxglass.app.ui.screens.HistoryScreen
+import com.voxglass.app.ui.screens.KeyboardSettingsScreen
 import com.voxglass.app.ui.screens.StreamScreen
+import com.voxglass.app.ui.screens.readImeSystemStatus
 import com.voxglass.app.ui.theme.VoxGlassTheme
 import java.io.File
 
@@ -69,12 +73,20 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
-        handleSendIntent(intent)
+        (application as VoxGlassApplication).liveSessionController.ensureModelsReady()
+        handleIncomingIntent(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             var pendingExportContent by remember { mutableStateOf<Pair<String, ExportFormat>?>(null) }
+            val imeStatus = remember(state.selectedTab, state.showKeyboardSettings) {
+                readImeSystemStatus(this@MainActivity)
+            }
+
+            BackHandler(enabled = state.showKeyboardSettings) {
+                viewModel.closeKeyboardSettings()
+            }
 
             LaunchedEffect(state.isDarkTheme) {
                 val style = if (state.isDarkTheme) {
@@ -211,7 +223,7 @@ class MainActivity : ComponentActivity() {
 
             VoxGlassTheme(darkTheme = state.isDarkTheme) {
                 AuroraGlassBackground(isRecording = state.isRecording && !state.isPaused) {
-                    if (!state.engineReady) {
+                    if (!state.engineReady && !state.showKeyboardSettings) {
                         val installProgress = when (val m = state.modelState) {
                             is ModelInstallState.Installing -> m.progress
                             is ModelInstallState.Ready -> 0.96f
@@ -241,102 +253,120 @@ class MainActivity : ComponentActivity() {
                                     .navigationBarsPadding()
                                     .padding(innerPadding)
                             ) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    when (state.selectedTab) {
-                                        AppTab.STREAM -> StreamScreen(
-                                            isDarkTheme = state.isDarkTheme,
-                                            onToggleTheme = viewModel::toggleTheme,
-                                            overlayRunning = state.overlayRunning,
-                                            onToggleOverlay = ::toggleOverlayMode,
-                                            highQualityBeam = state.settings.highQualityBeam,
-                                            dspEnabled = state.settings.dspEnabled,
-                                            onOpenQualitySettings = viewModel::openQualitySheet,
-                                            hotwordsCount = state.contextProfile.activeRuleCount(),
-                                            onOpenHotwords = viewModel::openHotwordsSheet,
-                                            selectedSource = state.selectedSource,
-                                            onSelectSource = viewModel::selectSource,
-                                            selectedLangMode = state.selectedLangMode,
-                                            onSelectLangMode = viewModel::selectLangMode,
-                                            detectedLang = state.liveDetectedLang,
-                                            isRecording = state.isRecording,
-                                            isPaused = state.isPaused,
-                                            isDetectingLang = state.isDetectingLang,
-                                            elapsedSec = state.liveElapsedSec,
-                                            waveform = state.liveWaveform,
-                                            words = state.liveWords,
-                                            openPartial = state.liveOpenPartial,
-                                            tailPartial = state.liveTailPartial,
-                                            bookmarks = state.liveBookmarks,
-                                            fontSizeSp = state.fontSizeSp,
-                                            onCycleFontSize = viewModel::cycleFontSize,
-                                            showTimestamps = state.showTimestamps,
-                                            onToggleTimestamps = viewModel::toggleTimestamps,
-                                            rejectionBanner = state.liveRejection,
-                                            onDismissRejection = viewModel::dismissLiveRejection,
-                                            onStartRecording = ::triggerStartRecording,
-                                            onTogglePause = { viewModel.togglePauseRecording(this@MainActivity) },
-                                            onFinishRecording = { viewModel.finishRecording(this@MainActivity) },
-                                            onDiscardRecording = { viewModel.discardRecording(this@MainActivity) },
-                                            onAddBookmarkNow = viewModel::addBookmarkNow,
-                                            onBookmarkWord = viewModel::bookmarkLiveWord,
-                                            onEditWord = viewModel::editLiveWord,
-                                            onCopy = {
-                                                copyToClipboard(viewModel.getLivePlainText())
-                                                viewModel.showToast("Текст скопирован")
-                                            },
-                                            onExport = {
-                                                viewModel.openExportSheet(viewModel.buildLiveExportRecord())
-                                            }
-                                        )
+                                if (state.showKeyboardSettings) {
+                                    KeyboardSettingsScreen(
+                                        settings = state.keyboardSettings,
+                                        clipboardCount = state.clipboardCount,
+                                        hotwordsCount = state.contextProfile.activeRuleCount(),
+                                        isDarkTheme = state.isDarkTheme,
+                                        onToggleAppTheme = viewModel::toggleTheme,
+                                        onUpdateSettings = viewModel::updateKeyboardSettings,
+                                        onOpenHotwords = viewModel::openHotwordsSheet,
+                                        onOpenQualitySettings = viewModel::openQualitySheet,
+                                        onClearClipboard = viewModel::clearClipboardHistory,
+                                        onClearUserDictionary = viewModel::clearUserDictionary,
+                                        onBack = viewModel::closeKeyboardSettings
+                                    )
+                                } else {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        when (state.selectedTab) {
+                                            AppTab.STREAM -> StreamScreen(
+                                                isDarkTheme = state.isDarkTheme,
+                                                onToggleTheme = viewModel::toggleTheme,
+                                                overlayRunning = state.overlayRunning,
+                                                onToggleOverlay = ::toggleOverlayMode,
+                                                highQualityBeam = state.settings.highQualityBeam,
+                                                dspEnabled = state.settings.dspEnabled,
+                                                onOpenQualitySettings = viewModel::openQualitySheet,
+                                                hotwordsCount = state.contextProfile.activeRuleCount(),
+                                                onOpenHotwords = viewModel::openHotwordsSheet,
+                                                selectedSource = state.selectedSource,
+                                                onSelectSource = viewModel::selectSource,
+                                                selectedLangMode = state.selectedLangMode,
+                                                onSelectLangMode = viewModel::selectLangMode,
+                                                detectedLang = state.liveDetectedLang,
+                                                isRecording = state.isRecording,
+                                                isPaused = state.isPaused,
+                                                isDetectingLang = state.isDetectingLang,
+                                                elapsedSec = state.liveElapsedSec,
+                                                waveform = state.liveWaveform,
+                                                words = state.liveWords,
+                                                openPartial = state.liveOpenPartial,
+                                                tailPartial = state.liveTailPartial,
+                                                bookmarks = state.liveBookmarks,
+                                                fontSizeSp = state.fontSizeSp,
+                                                onCycleFontSize = viewModel::cycleFontSize,
+                                                showTimestamps = state.showTimestamps,
+                                                onToggleTimestamps = viewModel::toggleTimestamps,
+                                                rejectionBanner = state.liveRejection,
+                                                onDismissRejection = viewModel::dismissLiveRejection,
+                                                onStartRecording = ::triggerStartRecording,
+                                                onTogglePause = { viewModel.togglePauseRecording(this@MainActivity) },
+                                                onFinishRecording = { viewModel.finishRecording(this@MainActivity) },
+                                                onDiscardRecording = { viewModel.discardRecording(this@MainActivity) },
+                                                onAddBookmarkNow = viewModel::addBookmarkNow,
+                                                onBookmarkWord = viewModel::bookmarkLiveWord,
+                                                onEditWord = viewModel::editLiveWord,
+                                                onCopy = {
+                                                    copyToClipboard(viewModel.getLivePlainText())
+                                                    viewModel.showToast("Текст скопирован")
+                                                },
+                                                onExport = {
+                                                    viewModel.openExportSheet(viewModel.buildLiveExportRecord())
+                                                }
+                                            )
 
-                                        AppTab.FILES -> FilesScreen(
-                                            selectedLangMode = state.selectedLangMode,
-                                            onSelectLangMode = viewModel::selectLangMode,
-                                            isProcessing = state.fileProcessing,
-                                            processingProgress = state.fileProgress,
-                                            processingStage = state.fileStage,
-                                            activeRecord = state.activeFileRecord,
-                                            activeAudioUri = state.activeFileUri,
-                                            rejectionBanner = state.fileRejection,
-                                            onDismissRejection = viewModel::dismissFileRejection,
-                                            fontSizeSp = state.fontSizeSp,
-                                            onCycleFontSize = viewModel::cycleFontSize,
-                                            showTimestamps = state.showTimestamps,
-                                            onToggleTimestamps = viewModel::toggleTimestamps,
-                                            onPickFile = {
-                                                openFileLauncher.launch(
-                                                    arrayOf("audio/*", "application/ogg", "video/mp4", "video/webm")
-                                                )
-                                            },
-                                            onCancelProcessing = viewModel::cancelFileProcessing,
-                                            onCopy = {
-                                                copyToClipboard(viewModel.getActiveFilePlainText())
-                                                viewModel.showToast("Текст скопирован")
-                                            },
-                                            onExport = {
-                                                viewModel.openExportSheet(state.activeFileRecord)
-                                            }
-                                        )
+                                            AppTab.FILES -> FilesScreen(
+                                                selectedLangMode = state.selectedLangMode,
+                                                onSelectLangMode = viewModel::selectLangMode,
+                                                isProcessing = state.fileProcessing,
+                                                processingProgress = state.fileProgress,
+                                                processingStage = state.fileStage,
+                                                activeRecord = state.activeFileRecord,
+                                                activeAudioUri = state.activeFileUri,
+                                                rejectionBanner = state.fileRejection,
+                                                onDismissRejection = viewModel::dismissFileRejection,
+                                                fontSizeSp = state.fontSizeSp,
+                                                onCycleFontSize = viewModel::cycleFontSize,
+                                                showTimestamps = state.showTimestamps,
+                                                onToggleTimestamps = viewModel::toggleTimestamps,
+                                                onPickFile = {
+                                                    openFileLauncher.launch(
+                                                        arrayOf("audio/*", "application/ogg", "video/mp4", "video/webm")
+                                                    )
+                                                },
+                                                onCancelProcessing = viewModel::cancelFileProcessing,
+                                                onCopy = {
+                                                    copyToClipboard(viewModel.getActiveFilePlainText())
+                                                    viewModel.showToast("Текст скопирован")
+                                                },
+                                                onExport = {
+                                                    viewModel.openExportSheet(state.activeFileRecord)
+                                                }
+                                            )
 
-                                        AppTab.HISTORY -> HistoryScreen(
-                                            records = state.historyRecords,
-                                            searchQuery = state.historyQuery,
-                                            onSearchQueryChange = viewModel::setHistoryQuery,
-                                            selectedFilter = state.historyFilter,
-                                            onSelectFilter = viewModel::setHistoryFilter,
-                                            onOpenRecord = viewModel::openHistoryRecord,
-                                            onToggleFavorite = viewModel::toggleFavorite,
-                                            onRenameRecord = viewModel::renameRecord,
-                                            onDeleteRecord = viewModel::deleteRecord
+                                            AppTab.HISTORY -> HistoryScreen(
+                                                records = state.historyRecords,
+                                                searchQuery = state.historyQuery,
+                                                onSearchQueryChange = viewModel::setHistoryQuery,
+                                                selectedFilter = state.historyFilter,
+                                                onSelectFilter = viewModel::setHistoryFilter,
+                                                onOpenRecord = viewModel::openHistoryRecord,
+                                                onToggleFavorite = viewModel::toggleFavorite,
+                                                onRenameRecord = viewModel::renameRecord,
+                                                onDeleteRecord = viewModel::deleteRecord,
+                                                keyboardActive = imeStatus.isSelected,
+                                                onOpenKeyboardSettings = viewModel::openKeyboardSettings
+                                            )
+                                        }
+                                    }
+
+                                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                        GlassBottomNav(
+                                            selectedTab = state.selectedTab,
+                                            onSelect = viewModel::selectTab
                                         )
                                     }
-                                }
-
-                                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                                    GlassBottomNav(
-                                        selectedTab = state.selectedTab,
-                                        onSelect = viewModel::selectTab
-                                    )
                                 }
                             }
                         }
@@ -398,21 +428,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleSendIntent(intent)
+    override fun onStart() {
+        super.onStart()
+        (application as VoxGlassApplication).liveSessionController.setMainActivityVisible(true)
     }
 
-    private fun handleSendIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        }
-        if (uri != null) {
-            viewModel.handleIncomingFile(uri)
+    override fun onStop() {
+        (application as VoxGlassApplication).liveSessionController.setMainActivityVisible(false)
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        when (intent?.action) {
+            VoxGlassImeService.ACTION_OPEN_KEYBOARD_SETTINGS -> {
+                viewModel.openKeyboardSettings()
+            }
+            Intent.ACTION_SEND -> {
+                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (uri != null) {
+                    viewModel.handleIncomingFile(uri)
+                }
+            }
         }
     }
 

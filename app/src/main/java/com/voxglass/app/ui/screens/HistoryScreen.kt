@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -44,6 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +77,8 @@ fun HistoryScreen(
     onToggleFavorite: (String) -> Unit,
     onRenameRecord: (String, String) -> Unit,
     onDeleteRecord: (String) -> Unit,
+    keyboardActive: Boolean = false,
+    onOpenKeyboardSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
@@ -86,12 +92,39 @@ fun HistoryScreen(
             .padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "История",
-            color = palette.ink,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "История",
+                color = palette.ink,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (keyboardActive) palette.accentSoft else palette.glassInset)
+                    .border(
+                        width = 1.dp,
+                        color = if (keyboardActive) palette.accent else palette.glassBorder,
+                        shape = CircleShape
+                    )
+                    .clickable(onClick = onOpenKeyboardSettings)
+                    .semantics { contentDescription = "Настройки" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Настройки клавиатуры",
+                    tint = if (keyboardActive) palette.accentText else palette.inkSoft,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
 
         // Search input
         Row(

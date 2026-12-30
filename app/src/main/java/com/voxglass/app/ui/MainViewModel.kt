@@ -20,6 +20,7 @@ import com.voxglass.app.data.TranscriptWord
 import com.voxglass.app.data.joinWordsPlain
 import com.voxglass.app.engine.FileAsrUpdate
 import com.voxglass.app.engine.ModelInstallState
+import com.voxglass.app.ime.KeyboardSettings
 import com.voxglass.app.ui.components.AppTab
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,6 +46,9 @@ data class UiSnackbarMessage(
 data class MainUiState(
     val selectedTab: AppTab = AppTab.STREAM,
     val settings: AppSettings = AppSettings(),
+    val keyboardSettings: KeyboardSettings = KeyboardSettings(),
+    val clipboardCount: Int = 0,
+    val showKeyboardSettings: Boolean = false,
     val selectedSource: TranscriptSource = TranscriptSource.MICROPHONE,
     val selectedLangMode: LanguageMode = LanguageMode.AUTO,
     val modelState: ModelInstallState = ModelInstallState.Idle,
@@ -92,9 +96,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = app.transcriptRepository
     private val hotwordsStore = app.hotwordsStore
     private val settingsStore = app.appSettingsStore
+    private val keyboardSettingsStore = app.keyboardSettingsStore
+    private val clipboardHistoryStore = app.clipboardHistoryStore
     private val liveController = app.liveSessionController
 
-    private val _uiState = MutableStateFlow(MainUiState(settings = settingsStore.settings.value))
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            settings = settingsStore.settings.value,
+            keyboardSettings = keyboardSettingsStore.settings.value,
+            clipboardCount = clipboardHistoryStore.entries.value.size
+        )
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private val _messages = MutableSharedFlow<UiSnackbarMessage>(extraBufferCapacity = 8)
@@ -106,6 +118,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsStore.settings.collect { s ->
                 _uiState.update { it.copy(settings = s) }
+            }
+        }
+        viewModelScope.launch {
+            keyboardSettingsStore.settings.collect { ks ->
+                _uiState.update { it.copy(keyboardSettings = ks) }
+            }
+        }
+        viewModelScope.launch {
+            clipboardHistoryStore.entries.collect { list ->
+                _uiState.update { it.copy(clipboardCount = list.size) }
             }
         }
         viewModelScope.launch {
@@ -404,6 +426,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openQualitySheet() = _uiState.update { it.copy(showQualitySheet = true) }
     fun closeQualitySheet() = _uiState.update { it.copy(showQualitySheet = false) }
+
+    fun openKeyboardSettings() = _uiState.update { it.copy(showKeyboardSettings = true) }
+    fun closeKeyboardSettings() = _uiState.update { it.copy(showKeyboardSettings = false) }
+
+    fun updateKeyboardSettings(transform: (KeyboardSettings) -> KeyboardSettings) {
+        keyboardSettingsStore.update(transform)
+    }
+
+    fun clearClipboardHistory() {
+        clipboardHistoryStore.clearAll()
+        _messages.tryEmit(UiSnackbarMessage("История буфера очищена"))
+    }
+
+    fun clearUserDictionary() {
+        keyboardSettingsStore.clearUserDictionary()
+        _messages.tryEmit(UiSnackbarMessage("Изученные слова удалены"))
+    }
 
     fun setContextTitle(title: String) = hotwordsStore.setContextTitle(title)
     fun setContextDescription(desc: String) = hotwordsStore.setContextDescription(desc)

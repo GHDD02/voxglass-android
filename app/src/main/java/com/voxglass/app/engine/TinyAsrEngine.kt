@@ -50,6 +50,9 @@ class TinyAsrEngine {
     @Volatile
     private var activeThreads: Int = 1
 
+    val isModelsLoaded: Boolean
+        get() = modelHandle != 0L
+
     private var liveSessionHandle: Long = 0L
     private var liveState: LiveGateState = LiveGateState.IDLE
     private var liveLang: String = ""
@@ -57,6 +60,7 @@ class TinyAsrEngine {
     private var liveContext: ContextProfile = ContextProfile()
     private var liveBeam: Int = 4
     private var liveCinemaMode: Boolean = true
+    private var liveFastStart: Boolean = false
     private var liveWordTimeOffsetSec: Float = 0f
     private val preBuffer = FloatAccumulator(maxSamples = 16_000 * 30)
     private var samplesSinceLastCheck: Int = 0
@@ -88,22 +92,46 @@ class TinyAsrEngine {
         }
     }
 
+    suspend fun unloadModelsIfUnused(): Boolean = withContext(dispatcher) {
+        if (liveState != LiveGateState.IDLE || liveSessionHandle != 0L || modelHandle == 0L) {
+            return@withContext false
+        }
+        NativeBridge.nativeFreeModels(modelHandle)
+        modelHandle = 0L
+        true
+    }
+
     suspend fun beginLiveSession(
         mode: LanguageMode,
         profile: ContextProfile,
         beam: Int = 4,
-        cinemaMode: Boolean = true
+        cinemaMode: Boolean = true,
+        fastStart: Boolean = false
     ) = withContext(dispatcher) {
         releaseLiveSessionLocked()
-        liveState = LiveGateState.BUFFERING_FOR_LID
         liveMode = mode
         liveLang = ""
         liveContext = profile
         liveBeam = beam.coerceIn(1, 12)
         liveCinemaMode = cinemaMode
+        liveFastStart = fastStart
         liveWordTimeOffsetSec = 0f
         preBuffer.clear()
         samplesSinceLastCheck = 0
+
+        if (fastStart && mode != LanguageMode.AUTO && modelHandle != 0L) {
+            val s = NativeBridge.nativeSessionNew(modelHandle, mode.code, beam = liveBeam, lowCpu = 0)
+            if (s != 0L) {
+                liveSessionHandle = s
+                liveLang = mode.code
+                liveState = LiveGateState.STREAMING
+                if (liveContext.hasContextBias()) {
+                    applySessionContext(s, liveContext, liveBeam)
+                }
+                return@withContext
+            }
+        }
+        liveState = LiveGateState.BUFFERING_FOR_LID
     }
 
     suspend fun pushLiveAudio(chunk: FloatArray): List<LiveAsrUpdate> = withContext(dispatcher) {
@@ -115,8 +143,8 @@ class TinyAsrEngine {
                 preBuffer.append(chunk)
                 samplesSinceLastCheck += chunk.size
                 val total = preBuffer.size
-                val minInitial = 16_000 // ~1.0 s before first check
-                val recheckInterval = 8_000 // recheck every 0.5 s
+                val minInitial = if (liveFastStart) 8_000 else 16_000
+                val recheckInterval = if (liveFastStart) 4_000 else 8_000
                 if (total < minInitial || samplesSinceLastCheck < recheckInterval) {
                     return@withContext emptyList()
                 }
@@ -377,6 +405,7 @@ class TinyAsrEngine {
         preBuffer.clear()
         samplesSinceLastCheck = 0
         liveWordTimeOffsetSec = 0f
+        liveFastStart = false
         liveState = LiveGateState.IDLE
         liveLang = ""
     }

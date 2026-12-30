@@ -374,8 +374,113 @@ class VoxGlassEmulatorVerificationTest {
             OverlayService.stop(context)
             Thread.sleep(400L)
         }
-        // Check we captured all 18 core screenshots (01..17 + 16b)
-        assertTrue("Expected at least 18 screenshots", (shotsDir.listFiles()?.count { it.name.endsWith(".png") } ?: 0) >= 18)
+        // 09. VoxGlass Keyboard & Settings verification (18..25 = 26 PNGs total)
+        val openAppIntent = android.content.Intent(context, MainActivity::class.java).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        }
+        context.startActivity(openAppIntent)
+        Thread.sleep(600L)
+        composeRule.waitForIdle()
+
+        // Navigate to History and click top-right circular Settings icon
+        composeRule.onNodeWithText("История").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Настройки").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Клавиатура VoxGlass").assertIsDisplayed()
+        snap("18_keyboard_settings_dark.png")
+
+        // Switch to Light theme inside KeyboardSettingsScreen
+        composeRule.onNodeWithContentDescription("Сменить тему").performClick()
+        composeRule.waitForIdle()
+        snap("19_keyboard_settings_light.png")
+
+        // Switch back to Dark and prepare keyboard preview state
+        composeRule.onNodeWithContentDescription("Сменить тему").performClick()
+        composeRule.waitForIdle()
+
+        val originalKbSettings = app.keyboardSettingsStore.settings.value
+        app.keyboardSettingsStore.update {
+            it.copy(
+                themeMode = com.voxglass.app.ime.KeyboardThemeMode.DARK,
+                showNumberRow = true,
+                lastActiveLanguage = "ru"
+            )
+        }
+        // Focus built-in test field so real VoxGlassImeService keyboard slides up
+        composeRule.onNodeWithContentDescription("Поле проверки клавиатуры").performClick()
+        Thread.sleep(1000L)
+        snap("20_ime_dark_ru.png")
+
+        // Light Arctic Frosted Glass keyboard
+        app.keyboardSettingsStore.update { it.copy(themeMode = com.voxglass.app.ime.KeyboardThemeMode.LIGHT) }
+        Thread.sleep(800L)
+        snap("21_ime_light_ru.png")
+
+        // Switch back to Dark, toggle EN and trigger wrong-layout suggestion ("ghbdtn" -> "привет")
+        app.keyboardSettingsStore.update {
+            it.copy(
+                themeMode = com.voxglass.app.ime.KeyboardThemeMode.DARK,
+                lastActiveLanguage = "en"
+            )
+        }
+        val langBtn = uiDevice.findObject(UiSelector().description("Язык клавиатуры"))
+        if (langBtn.exists()) {
+            langBtn.click()
+            Thread.sleep(400L)
+        }
+        composeRule.onNodeWithContentDescription("Поле проверки клавиатуры").performTextInput("ghbdtn")
+        Thread.sleep(700L)
+        snap("22_ime_en_suggestions.png")
+
+        // Open Unicode 16.0 EmojiPickerView drawer
+        val emojiBtn = uiDevice.findObject(UiSelector().description("Эмодзи"))
+        if (emojiBtn.exists()) {
+            emojiBtn.click()
+            Thread.sleep(1000L)
+        }
+        snap("23_ime_emoji_unicode16.png")
+
+        // Seed clipboard entries and open Clipboard panel
+        app.clipboardHistoryStore.addClip("Встреча в 19:00 у главного входа", nowMs = System.currentTimeMillis() - 10_000L)
+        app.clipboardHistoryStore.addClip("VoxGlass · офлайн клавиатура RU/EN", nowMs = System.currentTimeMillis() - 5_000L)
+        app.clipboardHistoryStore.entries.value.firstOrNull()?.let { app.clipboardHistoryStore.togglePin(it.id) }
+        val clipBtn = uiDevice.findObject(UiSelector().description("Буфер обмена"))
+        if (clipBtn.exists()) {
+            clipBtn.click()
+            Thread.sleep(700L)
+        }
+        snap("24_ime_clipboard_panel.png")
+
+        // Trigger animated voice stage from toolbar microphone button
+        val micBtn = uiDevice.findObject(UiSelector().description("Голосовой ввод"))
+        if (micBtn.exists()) {
+            micBtn.click()
+            Thread.sleep(800L)
+        }
+        snap("25_ime_voice_hold_space.png")
+
+        // Cancel voice stage and tap Settings directly inside keyboard toolbar -> verify navigation back to KeyboardSettingsScreen
+        val cancelBtn = uiDevice.findObject(UiSelector().text("Отмена"))
+        if (cancelBtn.exists()) {
+            cancelBtn.click()
+            Thread.sleep(400L)
+        }
+        val kbSettingsBtn = uiDevice.findObject(UiSelector().description("Настройки клавиатуры"))
+        if (kbSettingsBtn.exists()) {
+            kbSettingsBtn.click()
+            Thread.sleep(600L)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Клавиатура VoxGlass").assertIsDisplayed()
+
+        // Cleanup preview data & restore keyboard settings
+        app.clipboardHistoryStore.clearAll()
+        app.keyboardSettingsStore.update { originalKbSettings }
+
+        // Check we captured all 26 screenshots (01..17 + 16b + 18..25)
+        val shotCount = shotsDir.listFiles()?.count { it.name.endsWith(".png") } ?: 0
+        assertTrue("Expected at least 26 screenshots, got $shotCount", shotCount >= 26)
         // Also ensure zero test-only preview data left in repo
         app.transcriptRepository.delete(sampleRecord.id)
         app.hotwordsStore.removeAutoReplace("тайни аср")

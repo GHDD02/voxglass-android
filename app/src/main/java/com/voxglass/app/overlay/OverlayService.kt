@@ -103,6 +103,7 @@ class OverlayService : Service() {
 
         startOverlayForeground()
         app.liveSessionController.setOverlayRunning(true)
+        app.liveSessionController.ensureModelsReady()
 
         if (intent?.action == ACTION_START_WITH_SUBTITLES) {
             app.liveSessionController.setSubtitlesVisible(true)

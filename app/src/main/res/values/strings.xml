@@ -9,4 +9,8 @@
     <string name="notif_resume">Продолжить</string>
     <string name="notif_stop">Готово</string>
     <string name="notif_hide_overlay">Скрыть</string>
+    <string name="ime_service_name">VoxGlass Клавиатура</string>
+    <string name="ime_subtype_ru">Русский (RU)</string>
+    <string name="ime_subtype_en">English (EN)</string>
+    <string name="recognition_service_name">VoxGlass Голосовой ввод</string>
 </resources>

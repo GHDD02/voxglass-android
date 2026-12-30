@@ -15,4 +15,20 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+
+    <style name="Theme.VoxGlass.EmojiPicker.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#22D3EE</item>
+        <item name="android:colorBackground">@android:color/transparent</item>
+        <item name="android:textColorPrimary">#EEF6FC</item>
+        <item name="android:textColorSecondary">#86A1B5</item>
+        <item name="android:colorControlNormal">#86A1B5</item>
+    </style>
+
+    <style name="Theme.VoxGlass.EmojiPicker.Light" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#0284C7</item>
+        <item name="android:colorBackground">@android:color/transparent</item>
+        <item name="android:textColorPrimary">#0F172A</item>
+        <item name="android:textColorSecondary">#475A72</item>
+        <item name="android:colorControlNormal">#475A72</item>
+    </style>
 </resources>

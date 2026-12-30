@@ -65,6 +65,21 @@
             android:excludeFromRecents="true"
             android:noHistory="true" />
 
+        <activity
+            android:name=".ime.KeyboardSettingsActivity"
+            android:exported="true"
+            android:label="@string/ime_service_name"
+            android:theme="@style/Theme.VoxGlass.Translucent"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+
+        <activity
+            android:name=".ime.ImePermissionActivity"
+            android:exported="false"
+            android:theme="@style/Theme.VoxGlass.Translucent"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+
         <service
             android:name=".engine.LiveCaptureService"
             android:exported="false"
@@ -77,6 +92,32 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating speech-to-text controls and transparent per-line live subtitles overlay" />
+        </service>
+
+        <service
+            android:name=".ime.VoxGlassImeService"
+            android:exported="true"
+            android:label="@string/ime_service_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+
+        <service
+            android:name=".ime.VoxGlassRecognitionService"
+            android:exported="true"
+            android:label="@string/recognition_service_name"
+            android:permission="android.permission.RECORD_AUDIO">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
         </service>
 
         <provider

@@ -10,6 +10,9 @@ adb install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 adb shell appops set com.voxglass.app SYSTEM_ALERT_WINDOW allow
 adb shell pm grant com.voxglass.app android.permission.RECORD_AUDIO || true
 adb shell pm grant com.voxglass.app android.permission.POST_NOTIFICATIONS || true
+adb shell ime enable com.voxglass.app/.ime.VoxGlassImeService || true
+adb shell ime set com.voxglass.app/.ime.VoxGlassImeService || true
+adb shell ime list -s || true
 
 # Ensure screen is awake and unlocked for Compose & overlay rendering
 adb shell input keyevent KEYCODE_WAKEUP || true

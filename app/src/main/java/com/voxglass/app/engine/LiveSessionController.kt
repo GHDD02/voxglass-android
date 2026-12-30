@@ -15,7 +15,9 @@ import com.voxglass.app.data.TranscriptWord
 import com.voxglass.app.data.formatDuration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,6 +26,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,8 +65,8 @@ data class LiveSessionState(
 
 /**
  * Application-scoped single source of truth for TinyASR live recognition,
- * model installation, subtitle line wrapping, and transcript auto-saving.
- * Runs independently of MainActivity so floating bubble and movie subtitles stay live in background.
+ * lazy model installation, subtitle line wrapping, and transcript auto-saving.
+ * Runs independently of MainActivity so floating bubble, movie subtitles, and IME dictation coexist safely.
  */
 class LiveSessionController(
     private val appContext: Context,
@@ -70,9 +74,15 @@ class LiveSessionController(
     private val engine: TinyAsrEngine,
     private val repo: TranscriptRepository,
     private val hotwordsStore: HotwordsStore,
-    private val settingsStore: AppSettingsStore
+    private val settingsStore: AppSettingsStore,
+    private val voiceInputArbiter: VoiceInputArbiter = VoiceInputArbiter()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val modelLoadMutex = Mutex()
+    private var idleUnloadJob: Job? = null
+
+    @Volatile
+    private var isMainActivityVisible: Boolean = false
 
     private val _state = MutableStateFlow(LiveSessionState())
     val state: StateFlow<LiveSessionState> = _state.asStateFlow()
@@ -122,32 +132,81 @@ class LiveSessionController(
                 handleCaptureChunk(chunk)
             }
         }
-        bootstrapModels()
     }
 
-    fun bootstrapModels() {
-        scope.launch {
-            _state.update { it.copy(engineError = null) }
-            val installResult = installer.ensureInstalled()
-            installResult.onSuccess { paths ->
-                engine.initialize(paths)
-                    .onSuccess {
+    fun setMainActivityVisible(visible: Boolean) {
+        isMainActivityVisible = visible
+        if (visible) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+        } else {
+            scheduleIdleModelUnloadIfEligible()
+        }
+    }
+
+    fun ensureModelsReady() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        if (_state.value.engineReady && engine.isModelsLoaded) return
+        scope.launch { awaitModelsReady() }
+    }
+
+    suspend fun awaitModelsReady(): Result<Unit> = modelLoadMutex.withLock {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        if (_state.value.engineReady && engine.isModelsLoaded) {
+            return@withLock Result.success(Unit)
+        }
+        _state.update { it.copy(engineError = null) }
+        val installResult = installer.ensureInstalled()
+        installResult.fold(
+            onSuccess = { paths ->
+                engine.initialize(paths).fold(
+                    onSuccess = {
                         _state.update { it.copy(engineReady = true, engineError = null) }
-                    }
-                    .onFailure { err ->
+                        Result.success(Unit)
+                    },
+                    onFailure = { err ->
                         _state.update {
                             it.copy(
                                 engineReady = false,
                                 engineError = err.message ?: "Ошибка загрузки TinyASR"
                             )
                         }
+                        Result.failure(err)
                     }
-            }.onFailure { err ->
+                )
+            },
+            onFailure = { err ->
                 _state.update {
                     it.copy(
                         engineReady = false,
                         engineError = err.message ?: "Ошибка распаковки моделей"
                     )
+                }
+                Result.failure(err)
+            }
+        )
+    }
+
+    fun bootstrapModels() = ensureModelsReady()
+
+    fun scheduleIdleModelUnloadIfEligible(delayMs: Long = IDLE_UNLOAD_DELAY_MS) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = scope.launch {
+            delay(delayMs)
+            val eligible = !isMainActivityVisible &&
+                !_state.value.overlayRunning &&
+                !isLiveRecording &&
+                voiceInputArbiter.currentOwner() == VoiceInputArbiter.Owner.NONE
+            if (!eligible) return@launch
+            modelLoadMutex.withLock {
+                val stillEligible = !isMainActivityVisible &&
+                    !_state.value.overlayRunning &&
+                    !isLiveRecording &&
+                    voiceInputArbiter.currentOwner() == VoiceInputArbiter.Owner.NONE
+                if (stillEligible && engine.unloadModelsIfUnused()) {
+                    _state.update { it.copy(engineReady = false) }
                 }
             }
         }
@@ -186,6 +245,12 @@ class LiveSessionController(
 
     fun setOverlayRunning(active: Boolean) {
         _state.update { it.copy(overlayRunning = active) }
+        if (active) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+        } else {
+            scheduleIdleModelUnloadIfEligible()
+        }
     }
 
     fun setSubtitlesVisible(visible: Boolean) {
@@ -203,10 +268,17 @@ class LiveSessionController(
     }
 
     fun startMicRecording(context: Context = appContext) {
-        if (!_state.value.engineReady) {
+        if (!_state.value.engineReady || !engine.isModelsLoaded) {
+            ensureModelsReady()
             _messages.tryEmit("Модели ещё загружаются")
             return
         }
+        if (!voiceInputArbiter.acquire(VoiceInputArbiter.Owner.LIVE_SESSION)) {
+            _messages.tryEmit("Микрофон занят голосовым вводом клавиатуры")
+            return
+        }
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
         val settings = settingsStore.settings.value
         scope.launch {
             prepareLiveState(TranscriptSource.MICROPHONE)
@@ -225,10 +297,17 @@ class LiveSessionController(
     }
 
     fun startSystemRecording(context: Context = appContext, resultCode: Int, data: Intent) {
-        if (!_state.value.engineReady) {
+        if (!_state.value.engineReady || !engine.isModelsLoaded) {
+            ensureModelsReady()
             _messages.tryEmit("Модели ещё загружаются")
             return
         }
+        if (!voiceInputArbiter.acquire(VoiceInputArbiter.Owner.LIVE_SESSION)) {
+            _messages.tryEmit("Движок занят голосовым вводом клавиатуры")
+            return
+        }
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
         val settings = settingsStore.settings.value
         scope.launch {
             prepareLiveState(TranscriptSource.SYSTEM)
@@ -362,6 +441,8 @@ class LiveSessionController(
         if (status.error != null) {
             _messages.tryEmit(status.error)
             if (!status.isRunning && !liveWasRunning) {
+                voiceInputArbiter.release(VoiceInputArbiter.Owner.LIVE_SESSION)
+                scheduleIdleModelUnloadIfEligible()
                 _state.update {
                     it.copy(
                         isRecording = false,
@@ -388,28 +469,33 @@ class LiveSessionController(
             val wavToFinish = status.wavPath ?: pendingWavPath
             discardingLive = false
             rejectedLive = false
-            when {
-                wasRejected -> {
-                    engine.abortLiveSession()
-                    deleteQuietly(wavToFinish)
-                    _state.update {
-                        it.copy(
-                            isRecording = false,
-                            isPaused = false,
-                            isDetectingLang = false,
-                            openPartial = emptyList(),
-                            tailPartial = emptyList()
-                        )
+            try {
+                when {
+                    wasRejected -> {
+                        engine.abortLiveSession()
+                        deleteQuietly(wavToFinish)
+                        _state.update {
+                            it.copy(
+                                isRecording = false,
+                                isPaused = false,
+                                isDetectingLang = false,
+                                openPartial = emptyList(),
+                                tailPartial = emptyList()
+                            )
+                        }
+                    }
+                    shouldDiscard -> {
+                        engine.abortLiveSession()
+                        deleteQuietly(wavToFinish)
+                        clearLiveState()
+                    }
+                    else -> {
+                        finalizeLiveSession(wavToFinish, status.elapsedSec)
                     }
                 }
-                shouldDiscard -> {
-                    engine.abortLiveSession()
-                    deleteQuietly(wavToFinish)
-                    clearLiveState()
-                }
-                else -> {
-                    finalizeLiveSession(wavToFinish, status.elapsedSec)
-                }
+            } finally {
+                voiceInputArbiter.release(VoiceInputArbiter.Owner.LIVE_SESSION)
+                scheduleIdleModelUnloadIfEligible()
             }
         }
     }
@@ -638,5 +724,9 @@ class LiveSessionController(
                 }
             )
         }
+    }
+
+    companion object {
+        const val IDLE_UNLOAD_DELAY_MS = 180_000L
     }
 }
