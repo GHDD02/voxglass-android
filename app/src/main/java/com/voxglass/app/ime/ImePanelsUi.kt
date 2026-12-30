@@ -289,9 +289,9 @@ fun ImeTopToolbar(
                             .clip(RoundedCornerShape(14.dp))
                             .background(palette.accentSoft)
                             .border(0.8.dp, palette.glassBorderStrong, RoundedCornerShape(14.dp))
+                            .semantics(mergeDescendants = true) { contentDescription = "Язык клавиатуры" }
                             .clickable(onClick = onToggleLanguage)
-                            .padding(horizontal = 12.dp)
-                            .semantics { contentDescription = "Язык клавиатуры" },
+                            .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -344,8 +344,8 @@ private fun ToolbarIconChip(
                 color = if (active) palette.accent else Color.Transparent,
                 shape = CircleShape
             )
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = desc },
+            .semantics(mergeDescendants = true) { contentDescription = desc }
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -369,8 +369,8 @@ private fun ToolbarMicButton(
             .clip(CircleShape)
             .background(if (active) palette.coralSoft else palette.accentSoft)
             .border(0.9.dp, if (active) palette.coral else palette.accent.copy(alpha = 0.55f), CircleShape)
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = "Голосовой ввод" },
+            .semantics(mergeDescendants = true) { contentDescription = "Голосовой ввод" }
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -858,11 +858,11 @@ fun ImeEmojiDrawer(
                                         modifier = Modifier
                                             .size(40.dp)
                                             .clip(RoundedCornerShape(10.dp))
+                                            .semantics(mergeDescendants = true) { contentDescription = "$em emoji" }
                                             .clickable {
                                                 emojiCatalog.recordSelection(em, em)
                                                 onInsert(em)
-                                            }
-                                            .semantics { contentDescription = "$em emoji" },
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(text = em, fontSize = 23.sp)
@@ -890,13 +890,13 @@ fun ImeEmojiDrawer(
                                     .padding(horizontal = 1.dp, vertical = 2.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (selected) palette.accentSoft else Color.Transparent)
+                                    .semantics(mergeDescendants = true) { contentDescription = label }
                                     .clickable {
                                         variantPopupItem = null
                                         coroutineScope.launch {
                                             gridState.scrollToItem(startIdx)
                                         }
-                                    }
-                                    .semantics { contentDescription = label },
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(text = icon, fontSize = 15.5.sp)
@@ -941,11 +941,11 @@ fun ImeEmojiDrawer(
                                     modifier = Modifier
                                         .height(40.dp)
                                         .clip(RoundedCornerShape(9.dp))
+                                        .semantics(mergeDescendants = true) { contentDescription = "$em emoji" }
                                         .clickable {
                                             emojiCatalog.recordSelection(em, em)
                                             onInsert(em)
-                                        }
-                                        .semantics { contentDescription = "$em emoji" },
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(text = em, fontSize = 23.sp)
@@ -971,6 +971,7 @@ fun ImeEmojiDrawer(
                                         modifier = Modifier
                                             .height(40.dp)
                                             .clip(RoundedCornerShape(9.dp))
+                                            .semantics(mergeDescendants = true) { contentDescription = "$displayEmoji emoji" }
                                             .combinedClickable(
                                                 onClick = {
                                                     emojiCatalog.recordSelection(item.primary, displayEmoji)
@@ -981,8 +982,7 @@ fun ImeEmojiDrawer(
                                                 } else {
                                                     null
                                                 }
-                                            )
-                                            .semantics { contentDescription = "$displayEmoji emoji" },
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(text = displayEmoji, fontSize = 23.sp)
@@ -1029,12 +1029,12 @@ fun ImeEmojiDrawer(
                                                 .size(42.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (isCurrent) palette.accentSoft else Color.Transparent)
+                                                .semantics(mergeDescendants = true) { contentDescription = "$variant emoji" }
                                                 .clickable {
                                                     emojiCatalog.recordSelection(item.primary, variant)
                                                     onInsert(variant)
                                                     variantPopupItem = null
-                                                }
-                                                .semantics { contentDescription = "$variant emoji" },
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(text = variant, fontSize = 24.sp)

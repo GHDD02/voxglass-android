@@ -91,6 +91,31 @@ class VoxGlassEmulatorVerificationTest {
             .ifBlank { "none" }
     }.getOrDefault("unavailable")
 
+    private fun describeImeTree(maxNodes: Int = 40): String = runCatching {
+        enableInteractiveWindows()
+        val entries = mutableListOf<String>()
+        fun walk(node: android.view.accessibility.AccessibilityNodeInfo?) {
+            if (node == null || entries.size >= maxNodes) return
+            val txt = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            if (txt.isNotBlank() || desc.isNotBlank()) {
+                val rect = android.graphics.Rect()
+                node.getBoundsInScreen(rect)
+                val cls = node.className?.toString()?.substringAfterLast('.').orEmpty()
+                entries.add("[text=$txt desc=$desc cls=$cls b=$rect]")
+            }
+            for (i in 0 until node.childCount) {
+                if (entries.size >= maxNodes) break
+                val child = runCatching { node.getChild(i) }.getOrNull()
+                walk(child)
+            }
+        }
+        instrumentation.uiAutomation.windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .forEach { w -> walk(w.root) }
+        entries.joinToString(" ").ifBlank { "empty" }
+    }.getOrDefault("error")
+
     private fun waitForImeDesc(desc: String, timeoutMs: Long = 5_000L): UiObject2? {
         enableInteractiveWindows()
         return uiDevice.wait(Until.findObject(By.desc(desc)), timeoutMs)
@@ -488,17 +513,18 @@ class VoxGlassEmulatorVerificationTest {
         Thread.sleep(700L)
         snap("22_ime_en_suggestions.png")
 
-        // Open Unicode 16.0 EmojiPickerView drawer
+        // Open native Compose Unicode 16.0 Emoji drawer
         val emojiBtn = waitForImeDesc("Эмодзи", 4_000L)
         assertTrue("Expected Эмодзи button on IME toolbar (IME windows: ${describeImeWindows()})", emojiBtn != null)
         emojiBtn!!.click()
-        val renderedEmoji = waitForImeDescContains("emoji", 8_000L)
-        assertTrue(
-            "Expected EmojiPickerView to render emoji cells (IME windows: ${describeImeWindows()})",
-            renderedEmoji != null
-        )
-        Thread.sleep(900L)
+        val recentsHeader = waitForImeText("НЕДАВНИЕ", 5_000L)
+        val renderedEmoji = waitForImeDescContains("emoji", 3_000L) ?: waitForImeText("😀", 2_000L)
+        Thread.sleep(700L)
         snap("23_ime_emoji_unicode16.png")
+        assertTrue(
+            "Expected native Compose Unicode 16.0 Emoji drawer (recentsHeader=${recentsHeader != null}, renderedEmoji=${renderedEmoji != null}, tree=${describeImeTree()})",
+            recentsHeader != null && renderedEmoji != null
+        )
 
         // Seed clipboard entries and open Clipboard panel
         app.clipboardHistoryStore.addClip("Встреча в 19:00 у главного входа", nowMs = System.currentTimeMillis() - 10_000L)
