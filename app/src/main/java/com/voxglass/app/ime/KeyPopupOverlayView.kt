@@ -40,6 +40,15 @@ class KeyPopupOverlayView(context: Context) : View(context) {
             }
         }
 
+    var overlayHeightPx: Int = 0
+        set(value) {
+            val clamped = value.coerceAtLeast(0)
+            if (field != clamped) {
+                field = clamped
+                requestLayout()
+            }
+        }
+
     private var previewLabel: String? = null
     private var previewAnchor = RectF()
 
@@ -58,6 +67,13 @@ class KeyPopupOverlayView(context: Context) : View(context) {
         isClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(
+            MeasureSpec.getSize(widthMeasureSpec),
+            overlayHeightPx.coerceAtLeast(0)
+        )
     }
 
     fun showKeyPreview(label: String, keyRect: RectF) {

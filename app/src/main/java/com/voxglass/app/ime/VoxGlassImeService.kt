@@ -16,17 +16,19 @@ import android.view.inputmethod.InputConnection
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.voxglass.app.MainActivity
 import com.voxglass.app.VoxGlassApplication
 import com.voxglass.app.engine.VoiceInputArbiter
 import com.voxglass.app.ui.theme.VoxGlassTheme
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +71,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
     private val geometryState = mutableStateOf(
         KeyboardGeometry.compute(true, KeyboardHeightPreset.STANDARD, false)
     )
+    private val panelWidthDpState = mutableStateOf(411f)
 
     private var isPasswordField = false
     private var isUrlField = false
@@ -228,8 +231,9 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
                 val clips by app.clipboardHistoryStore.entries.collectAsState()
                 val kbSettings by app.keyboardSettingsStore.settings.collectAsState()
                 val selecting by selectingMode
+                val panelW by panelWidthDpState
                 VoxGlassTheme(darkTheme = dark) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.width(panelW.dp)) {
                         when (panel) {
                             ImeActivePanel.VOICE -> ImeVoiceStage(
                                 state = voiceState,
@@ -316,7 +320,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         )
 
         bRow.addView(leftRail, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        bRow.addView(keysFrame, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bRow.addView(keysFrame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         bRow.addView(rightRail, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         col.addView(bRow)
 
@@ -326,7 +330,7 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         root.addView(col)
         root.addView(
             popup,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
         )
 
         rootFrame = root
@@ -468,7 +472,8 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
         )
         geometryState.value = geom
 
-        rootFrame?.background = GradientDrawable(
+        rootFrame?.background = null
+        contentColumn?.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             if (dark) {
                 intArrayOf(0xF507121E.toInt(), 0xF8091A2B.toInt(), 0xFA06111C.toInt())
@@ -499,8 +504,16 @@ class VoxGlassImeService : InputMethodService(), KeyboardCanvasView.Listener {
             updateState(rows, geom, curShift, curEnter, dark)
         }
         popupOverlay?.isDarkTheme = dark
+        popupOverlay?.overlayHeightPx = (geom.totalHeightDp * resources.displayMetrics.density).roundToInt()
 
+        val screenWdp = resources.configuration.screenWidthDp.coerceAtLeast(280).toFloat()
         val oh = if (isLandscape) OneHandedMode.OFF else settings.oneHandedMode
+        val railWdp = if (oh != OneHandedMode.OFF) 38f else 0f
+        val panelWdp = (screenWdp - railWdp).coerceAtLeast(240f)
+        panelWidthDpState.value = panelWdp
+        val panelWpx = (panelWdp * resources.displayMetrics.density).roundToInt()
+        keysContainer?.layoutParams = LinearLayout.LayoutParams(panelWpx, LinearLayout.LayoutParams.WRAP_CONTENT)
+
         leftRailView?.visibility = if (oh == OneHandedMode.RIGHT) View.VISIBLE else View.GONE
         rightRailView?.visibility = if (oh == OneHandedMode.LEFT) View.VISIBLE else View.GONE
     }
